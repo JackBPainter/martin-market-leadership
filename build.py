@@ -82,6 +82,12 @@ def industry_label(counts):
     return winners[0] if len(winners) == 1 else MEDIOCRE
 
 
+def perf_sort_key(s):
+    """Best one-month return first; stocks with no return go last."""
+    p = s.get("Perf.1M")
+    return (p is None, -(p or 0), s.get("symbol", ""))
+
+
 def summarise(stocks):
     for s in stocks:
         s["class"] = classify(s["close"], s["EMA20"], s["SMA50"])
@@ -106,6 +112,8 @@ def summarise(stocks):
             "pct": {k: counts[k] / n * 100 for k in ORDER},
             "median_1m": statistics.median(perfs) if perfs else None,
             "label": industry_label(counts),
+            "stocks": {k: sorted((m for m in members if m["class"] == k),
+                                 key=perf_sort_key) for k in ORDER},
         })
 
     sections = {}
@@ -144,10 +152,21 @@ h3{font-size:21px;margin:30px 0 0;padding-bottom:8px;border-bottom:2px solid}
 .pcts{display:flex;justify-content:space-between;font-size:14px;margin-top:10px}
 .dot{display:inline-block;width:7px;height:7px;border-radius:50%;margin-right:6px;vertical-align:middle}
 .empty{color:#5b6b7c;padding:14px 4px}
+details.card>summary{list-style:none;cursor:pointer}
+details.card>summary::-webkit-details-marker{display:none}
+details.card>summary:hover .name{text-decoration:underline}
+.chev{float:right;color:#8a98a8;font-size:13px;transition:transform .15s}
+details[open] .chev{transform:rotate(90deg)}
+details.card[open]{grid-column:1/-1;background:#f7f9fb;padding-left:14px;padding-right:14px}
+.stocks{display:grid;grid-template-columns:repeat(3,1fr);gap:20px;margin-top:16px}
+.scol h4{margin:0 0 6px;font-size:15px;padding-bottom:4px;border-bottom:2px solid}
+.srow{display:flex;justify-content:space-between;font-size:14px;padding:4px 0;
+border-bottom:1px solid #e3e8ee}.srow b{font-weight:600}
+.srow .none{color:#5b6b7c}
 footer{margin-top:30px;padding-top:14px;border-top:1px solid #e3e8ee;color:#5b6b7c;
 font-size:13px;line-height:1.7;display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap}
 @media (max-width:900px){.grid{grid-template-columns:repeat(2,1fr)}}
-@media (max-width:600px){.grid{grid-template-columns:1fr}h1{font-size:30px}
+@media (max-width:600px){.grid{grid-template-columns:1fr}.stocks{grid-template-columns:1fr}h1{font-size:30px}
 .tnum b{font-size:24px}.tnum span{font-size:13px}.wrap{padding:20px 16px 30px}}
 """
 
@@ -159,14 +178,39 @@ def bar(pct):
         f'<div class="{CLS[k]}" style="width:{pct[k]:.2f}%"></div>' for k in ORDER) + "</div>"
 
 
+def ticker(symbol):
+    """'NASDAQ:AAPL' -> 'AAPL'."""
+    return symbol.split(":")[-1]
+
+
+def stock_row(s):
+    p = s.get("Perf.1M")
+    p_txt = '<span class="none">1M n/a</span>' if p is None else f"1M {p:+.2f}%"
+    return (f'<div class="srow"><b>{html.escape(ticker(s.get("symbol", "?")))}</b>'
+            f'<span>{p_txt}</span></div>')
+
+
+def stock_lists(i):
+    """The panel that opens when an industry is clicked."""
+    label = {LEADING: "Leaders", MEDIOCRE: "Mediocre", LAGGING: "Lagging"}
+    cols = ""
+    for k in ORDER:
+        rows = "".join(stock_row(s) for s in i["stocks"][k]) or '<div class="empty">None</div>'
+        cols += (f'<div class="scol"><h4 class="c{CLS[k]}">{label[k]} · {len(i["stocks"][k])}</h4>'
+                 f'{rows}</div>')
+    return f'<div class="stocks">{cols}</div>'
+
+
 def card(i):
     m = i["median_1m"]
     m_txt = "1M n/a" if m is None else f"1M {m:+.2f}%"
     pcts = "".join(
         f'<span><span class="dot {CLS[k]}"></span>{round(i["pct"][k])}%</span>' for k in ORDER)
-    return (f'<div class="card"><div class="name">{html.escape(i["name"])}</div>'
+    return (f'<details class="card"><summary>'
+            f'<div class="name">{html.escape(i["name"])}<span class="chev">▶</span></div>'
             f'<div class="meta"><span>{i["n"]} stocks</span><span>{m_txt}</span></div>'
-            f'{bar(i["pct"])}<div class="pcts">{pcts}</div></div>')
+            f'{bar(i["pct"])}<div class="pcts">{pcts}</div></summary>'
+            f'{stock_lists(i)}</details>')
 
 
 def render(totals, sections, date_text):
@@ -196,6 +240,7 @@ def render(totals, sections, date_text):
 {body}
 <footer><div>Leading: price above 20 EMA, 20 EMA above 50 SMA. Lagging: the reverse. Everything else: Mediocre.<br>
 Bars show the share leading, mediocre and lagging. The largest share sets the label. Ties go to Mediocre.<br>
+Click an industry to see its stocks, best one-month return first.<br>
 1M is the median one-month return. Each stock counts equally. Small groups can be sensitive to individual stocks.</div>
 <div>Source / TradingView</div></footer>
 </div></body></html>"""

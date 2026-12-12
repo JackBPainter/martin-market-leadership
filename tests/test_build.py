@@ -131,3 +131,37 @@ def test_main_refuses_to_publish_tiny_result(tmp_path, monkeypatch):
     with pytest.raises(SystemExit):
         build.main()
     assert not (tmp_path / "index.html").exists()
+
+
+# ---------- click-to-expand stock lists ----------
+def test_summarise_keeps_stocks_split_by_class_best_first():
+    stocks = ([dict(make("Semis", LEADING, p), symbol=f"NASDAQ:L{p}") for p in [1, 9, 5]] +
+              [dict(make("Semis", MEDIOCRE, 0), symbol="NYSE:MID")] * 4 +
+              [dict(make("Semis", LAGGING, None), symbol="NYSE:NOPERF")] +
+              [dict(make("Semis", LAGGING, -3), symbol="NYSE:DOWN")] * 2)
+    _, sections = build.summarise(stocks)
+    ind = sections[MEDIOCRE][0]
+    syms = {k: [s["symbol"] for s in ind["stocks"][k]] for k in build.ORDER}
+    assert syms[LEADING] == ["NASDAQ:L9", "NASDAQ:L5", "NASDAQ:L1"]   # best 1M first
+    assert len(syms[MEDIOCRE]) == 4
+    assert syms[LAGGING][-1] == "NYSE:NOPERF"                          # missing 1M goes last
+    assert sum(len(v) for v in syms.values()) == ind["n"]
+
+
+def test_render_industry_is_clickable_and_lists_tickers():
+    stocks = ([dict(make("Banks", LEADING, 3.0), symbol="NYSE:JPM")] * 6 +
+              [dict(make("Banks", LAGGING, -4.0), symbol="NYSE:<BAD>")] * 4)
+    totals, sections = build.summarise(stocks)
+    page = build.render(totals, sections, "December 12, 2026")
+    assert '<details class="card"><summary>' in page   # clicking opens it
+    assert "Leaders · 6" in page
+    assert "Mediocre · 0" in page
+    assert "Lagging · 4" in page
+    assert "<b>JPM</b>" in page and "NYSE:JPM" not in page   # exchange prefix removed
+    assert "&lt;BAD&gt;" in page                              # tickers are escaped
+    assert "1M -4.00%" in page
+
+
+def test_ticker_strips_exchange():
+    assert build.ticker("NASDAQ:AAPL") == "AAPL"
+    assert build.ticker("AAPL") == "AAPL"
