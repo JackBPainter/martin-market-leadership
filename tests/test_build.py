@@ -326,3 +326,24 @@ def test_charts_draw_the_same_averages_used_to_classify():
     for n in (9, 21, 50):
         assert f'"type": "ema", "length": {n}' in page
     assert "addNativeIndicator(ma.type" in page
+
+
+# ---------- dark mode ----------
+def test_page_has_dark_mode_toggle_and_colours():
+    totals, sections = build.summarise([make("Banks", LEADING)] * 10)
+    page = build.render(totals, sections, "December 13, 2026")
+    assert 'id="theme"' in page                              # the toggle button
+    assert "[data-theme=dark]{" in page                      # dark colours exist
+    assert "prefers-color-scheme: dark" in page              # follows the device by default
+    assert "localStorage" in page                            # remembers the choice
+    # the theme is set in <head>, before the page paints (no white flash)
+    assert page.index(build.THEME_BOOT) < page.index("<body>")
+    assert "theme:dark()?'dark':'light'" in page             # charts match the page
+    assert "chart.setTheme(next)" in page                    # an open chart switches too
+
+
+def test_no_hard_coded_page_colours_left_in_css():
+    # every page colour comes from a variable, so dark mode can't miss a spot
+    body_css = build.CSS.split("color-scheme:dark}", 1)[1]
+    for c in ("#fff", "#1b2a3a", "#5b6b7c", "#e3e8ee"):
+        assert c not in body_css
