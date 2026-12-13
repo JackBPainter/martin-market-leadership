@@ -25,6 +25,27 @@ def fake_frame(tickers, days=5, missing=()):
     return pd.DataFrame(data, index=idx, columns=pd.MultiIndex.from_tuples(cols))
 
 
+def trend_frame(tickers, shape_of, days=120):
+    """Fake Yahoo download with a price path per ticker:
+    'up' climbs, 'down' falls, 'chop' rose then fell (EMAs tangled)."""
+    idx = pd.bdate_range(end="2026-12-11", periods=days)
+    data = {}
+    for t in tickers:
+        shape = shape_of(t)
+        if shape == "up":
+            close = [50 + i for i in range(days)]
+        elif shape == "down":
+            close = [200 - i for i in range(days)]
+        else:   # up for most of the year, then a sharp short drop
+            close = [50 + i for i in range(days - 8)] + [150 - 8 * i for i in range(8)]
+        data[(t, "Open")] = close
+        data[(t, "High")] = [c + 1 for c in close]
+        data[(t, "Low")] = [c - 1 for c in close]
+        data[(t, "Close")] = close
+        data[(t, "Volume")] = [1000] * days
+    return pd.DataFrame(data, index=idx)
+
+
 @pytest.fixture(autouse=True)
 def fake_yahoo(monkeypatch):
     calls = []
@@ -37,22 +58,53 @@ def fake_yahoo(monkeypatch):
     return calls
 
 
-# ---------- classify ----------
-def test_leading_when_price_above_rising_trend():
-    assert build.classify(110, 105, 100) == LEADING
+# ---------- classify (Martin Luk: 9 / 21 / 50 EMA alignment) ----------
+def test_leading_when_emas_stacked_up():
+    assert build.classify(110, 105, 100) == LEADING      # 9 > 21 > 50
 
 
-def test_lagging_when_price_below_falling_trend():
-    assert build.classify(90, 95, 100) == LAGGING
+def test_lagging_when_emas_stacked_down():
+    assert build.classify(90, 95, 100) == LAGGING        # 9 < 21 < 50
 
 
-@pytest.mark.parametrize("close,ema,sma", [
-    (104, 105, 100),   # dipped under 20 EMA in an uptrend
-    (106, 95, 100),    # bouncing above 20 EMA in a downtrend
+@pytest.mark.parametrize("e9,e21,e50", [
+    (104, 105, 100),   # 9 dipped under 21 in an uptrend
+    (106, 95, 100),    # 9 bounced above 21 in a downtrend
     (100, 100, 100),   # flat
+    (105, 110, 100),   # 21 above both: not stacked
 ])
-def test_mixed_signals_are_mediocre(close, ema, sma):
-    assert build.classify(close, ema, sma) == MEDIOCRE
+def test_mixed_alignment_is_mediocre(e9, e21, e50):
+    assert build.classify(e9, e21, e50) == MEDIOCRE
+
+
+def test_uses_martins_ema_lengths():
+    assert (build.EMA_FAST, build.EMA_MID, build.EMA_SLOW) == (9, 21, 50)
+
+
+# ---------- EMA maths ----------
+def test_ema_seeds_with_simple_average_then_smooths():
+    assert build.ema([1, 2, 3], 3) == 2                  # just the seed
+    # seed 2, then 2/(3+1)=0.5 weight on the new value: 0.5*6 + 0.5*2 = 4
+    assert build.ema([1, 2, 3, 6], 3) == 4
+    assert build.ema([1, 2], 3) is None                  # not enough history
+
+
+def test_ema_matches_pandas_after_warm_up():
+    vals = [100 + ((i * 37) % 23) - i * 0.1 for i in range(300)]
+    ours = build.ema(vals, 21)
+    seed = pd.Series([sum(vals[:21]) / 21] + vals[21:])  # same seeding
+    theirs = seed.ewm(span=21, adjust=False).mean().iloc[-1]
+    assert abs(ours - theirs) < 1e-9
+
+
+def test_add_emas_ranks_from_yahoo_closes_and_skips_short_history():
+    up = [[0, 0, 0, 0, 50 + i, 0] for i in range(100)]
+    short = up[:40]                                       # under 50 days
+    stocks = [{"symbol": "NYSE:UP"}, {"symbol": "NYSE:NEW"}, {"symbol": "NYSE:NONE"}]
+    ranked = build.add_emas(stocks, {"UP": up, "NEW": short})
+    assert [s["symbol"] for s in ranked] == ["NYSE:UP"]
+    s = ranked[0]
+    assert s["EMA_FAST"] > s["EMA_MID"] > s["EMA_SLOW"]  # steady climb = stacked up
 
 
 # ---------- industry label ----------
@@ -67,16 +119,16 @@ def test_ties_go_to_mediocre():
 
 
 # ---------- parse_response ----------
-def row(sym, close, ema, sma, perf, ind, vol=1_000_000):
-    return {"s": sym, "d": [sym, close, ema, sma, perf, ind, 5e9, vol]}
+def row(sym, close, perf, ind, vol=1_000_000):
+    return {"s": sym, "d": [sym, close, perf, ind, 5e9, vol]}
 
 
 def test_parse_drops_missing_values_and_thin_volume():
     data = {"data": [
-        row("A", 50, 48, 45, 2.0, "Tech"),
-        row("B", 50, None, 45, 2.0, "Tech"),         # missing EMA
-        row("C", 50, 48, 45, 2.0, None),             # missing industry
-        row("D", 10, 9, 8, 1.0, "Tech", vol=100),    # $1k dollar volume
+        row("A", 50, 2.0, "Tech"),
+        row("B", None, 2.0, "Tech"),                 # missing price
+        row("C", 50, 2.0, None),                     # missing industry
+        row("D", 10, 1.0, "Tech", vol=100),          # $1k dollar volume
     ]}
     out = build.parse_response(data)
     assert [s["symbol"] for s in out] == ["A"]
@@ -84,9 +136,9 @@ def test_parse_drops_missing_values_and_thin_volume():
 
 # ---------- summarise ----------
 def make(ind, cls, perf=0.0):
-    prices = {LEADING: (110, 105, 100), LAGGING: (90, 95, 100), MEDIOCRE: (104, 105, 100)}[cls]
-    c, e, s = prices
-    return {"symbol": "X", "close": c, "EMA20": e, "SMA50": s, "Perf.1M": perf, "industry": ind}
+    f, m, s = {LEADING: (110, 105, 100), LAGGING: (90, 95, 100), MEDIOCRE: (104, 105, 100)}[cls]
+    return {"symbol": "X", "close": f, "EMA_FAST": f, "EMA_MID": m, "EMA_SLOW": s,
+            "Perf.1M": perf, "industry": ind}
 
 
 def test_summarise_totals_sections_and_median():
@@ -130,23 +182,23 @@ def test_render_contains_key_parts_and_escapes_names():
 def test_main_end_to_end(tmp_path, monkeypatch):
     random.seed(1)
     inds = ["Semis", "Banks", "Software", "Oil"]
-    rows = []
-    for i in range(400):
-        sma = 100
-        ema = random.uniform(90, 110)
-        close = random.uniform(85, 115)
-        rows.append(row(f"T{i}", close, ema, sma, random.uniform(-10, 10), inds[i % 4]))
+    rows = [row(f"T{i}", 100, random.uniform(-10, 10), inds[i % 4]) for i in range(400)]
+    shapes = ["up", "down", "chop", "up"]                # T0 up, T1 down, T2 chop, T3 up ...
 
     class Resp:
         def raise_for_status(self): pass
         def json(self): return {"data": rows}
 
     monkeypatch.setattr(build.requests, "post", lambda *a, **k: Resp())
+    monkeypatch.setattr(build.yf, "download", lambda tickers, **k: trend_frame(
+        tickers, lambda t: shapes[int(t[1:]) % 4]))
     monkeypatch.setattr(build, "OUTPUT", tmp_path / "index.html")
     build.main()
     page = (tmp_path / "index.html").read_text()
     assert "400 classified stocks" in page
     assert "Industries · 4" in page
+    # Each industry gets one shape: Semis up, Banks down, Software chop, Oil up
+    assert "Leading (200)" in page and "Lagging (100)" in page and "Mediocre (100)" in page
     charts = sorted(p.name for p in (tmp_path / "charts").iterdir())
     assert len(charts) == 400 and "T0.json" in charts     # one price file per stock
 
@@ -154,7 +206,7 @@ def test_main_end_to_end(tmp_path, monkeypatch):
 def test_main_refuses_to_publish_tiny_result(tmp_path, monkeypatch):
     class Resp:
         def raise_for_status(self): pass
-        def json(self): return {"data": [row("A", 50, 48, 45, 1, "Tech")]}
+        def json(self): return {"data": [row("A", 50, 1, "Tech")]}
 
     monkeypatch.setattr(build.requests, "post", lambda *a, **k: Resp())
     monkeypatch.setattr(build, "OUTPUT", tmp_path / "index.html")
@@ -235,8 +287,10 @@ def test_fetch_charts_survives_a_failed_batch_and_missing_ticker(monkeypatch):
     assert sorted(out) == ["ZZZ"]       # AAA+BAD batch failed, GONE had no data
 
 
-def test_page_still_publishes_if_yahoo_is_down(tmp_path, monkeypatch):
-    rows = [row(f"T{i}", 110, 105, 100, 1.0, "Semis") for i in range(150)]
+def test_refuses_to_publish_if_yahoo_is_down(tmp_path, monkeypatch):
+    # Rankings now come from Yahoo prices, so with no Yahoo there is nothing
+    # trustworthy to show - keep yesterday's page instead of a blank one.
+    rows = [row(f"T{i}", 110, 1.0, "Semis") for i in range(150)]
 
     class Resp:
         def raise_for_status(self): pass
@@ -248,8 +302,9 @@ def test_page_still_publishes_if_yahoo_is_down(tmp_path, monkeypatch):
     monkeypatch.setattr(build.requests, "post", lambda *a, **k: Resp())
     monkeypatch.setattr(build.yf, "download", boom)
     monkeypatch.setattr(build, "OUTPUT", tmp_path / "index.html")
-    build.main()
-    assert "150 classified stocks" in (tmp_path / "index.html").read_text()
+    with pytest.raises(SystemExit):
+        build.main()
+    assert not (tmp_path / "index.html").exists()
 
 
 def test_render_stock_rows_open_charts():
@@ -263,11 +318,11 @@ def test_render_stock_rows_open_charts():
 
 
 def test_charts_draw_the_same_averages_used_to_classify():
-    # classify() compares price with EMA20 and SMA50, so the chart must show exactly those
-    assert [(m["type"], m["length"]) for m in build.CHART_MAS] == [("ema", 20), ("sma", 50)]
-    assert "EMA20" in build.COLUMNS and "SMA50" in build.COLUMNS
+    # classify() uses the 9/21/50 EMAs, so the chart must show exactly those
+    assert [(m["type"], m["length"]) for m in build.CHART_MAS] == [
+        ("ema", 9), ("ema", 21), ("ema", 50)]
     totals, sections = build.summarise([make("Banks", LEADING)] * 10)
     page = build.render(totals, sections, "December 13, 2026")
-    assert '"type": "ema", "length": 20' in page
-    assert '"type": "sma", "length": 50' in page
+    for n in (9, 21, 50):
+        assert f'"type": "ema", "length": {n}' in page
     assert "addNativeIndicator(ma.type" in page

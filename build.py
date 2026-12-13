@@ -1,8 +1,9 @@
 """Daily market leadership page.
 
-Pulls US stocks from the TradingView screener, sorts each one into
-Leading / Mediocre / Lagging, groups them by industry, and writes
-site/index.html.
+Pulls US stocks from the TradingView screener, downloads a year of daily
+prices from Yahoo Finance, ranks each stock the way Martin Luk does
+(9 / 21 / 50 EMA alignment) into Leading / Mediocre / Lagging, groups
+them by industry, and writes site/index.html.
 
 Run:  python build.py
 """
@@ -26,20 +27,22 @@ OUTPUT = Path("site/index.html")
 CHART_DIR = "charts"                # daily price files go in site/charts/
 CHART_PERIOD = "1y"                 # how much daily history each chart shows
 CHART_BATCH = 100                   # tickers per yFinance download
+EMA_FAST, EMA_MID, EMA_SLOW = 9, 21, 50   # Martin Luk's three EMAs
 # ---------------------------------------------
 
 SCAN_URL = "https://scanner.tradingview.com/america/scan"
-COLUMNS = ["name", "close", "EMA20", "SMA50", "Perf.1M", "industry",
+COLUMNS = ["name", "close", "Perf.1M", "industry",
            "market_cap_basic", "average_volume_30d_calc"]
 
 # Vela chart library (LuxAlgo, Apache-2.0), pinned so it can't change under us.
 VELA_URL = "https://cdn.jsdelivr.net/npm/@luxalgo/vela@0.11.2/dist/vela.global.min.js"
 VELA_SRI = "sha384-nmheChB/GGQRznCsxWD9/m/EL9o59NDFriDcv3M9YjdieEEVBJbLoI0+SCz9YR3c"
 
-# Lines drawn on every chart: the same two averages classify() uses.
+# Lines drawn on every chart: the same three EMAs classify() uses.
 CHART_MAS = [
-    {"type": "ema", "length": 20, "color": "#2962ff"},   # blue
-    {"type": "sma", "length": 50, "color": "#f57c00"},   # orange
+    {"type": "ema", "length": EMA_FAST, "color": "#2962ff"},   # blue
+    {"type": "ema", "length": EMA_MID, "color": "#f57c00"},    # orange
+    {"type": "ema", "length": EMA_SLOW, "color": "#8e24aa"},   # purple
 ]
 
 LEADING, MEDIOCRE, LAGGING = "Leading", "Mediocre", "Lagging"
@@ -72,7 +75,7 @@ def parse_response(data):
     stocks = []
     for row in data.get("data", []):
         d = dict(zip(COLUMNS, row["d"]))
-        if any(d.get(k) is None for k in ("close", "EMA20", "SMA50", "industry")):
+        if any(d.get(k) is None for k in ("close", "industry")):
             continue
         if (d.get("average_volume_30d_calc") or 0) * d["close"] < MIN_DOLLAR_VOLUME:
             continue
@@ -81,13 +84,43 @@ def parse_response(data):
     return stocks
 
 
-def classify(close, ema20, sma50):
-    """Leading = price above a rising short trend; Lagging = the mirror image."""
-    if close > ema20 > sma50:
+def classify(ema_fast, ema_mid, ema_slow):
+    """Martin Luk's EMA alignment.
+    Leading:  9 EMA > 21 EMA > 50 EMA (stacked up - strongest trend)
+    Lagging:  9 EMA < 21 EMA < 50 EMA (stacked down - weakest trend)
+    Mediocre: anything in between."""
+    if ema_fast > ema_mid > ema_slow:
         return LEADING
-    if close < ema20 < sma50:
+    if ema_fast < ema_mid < ema_slow:
         return LAGGING
     return MEDIOCRE
+
+
+def ema(values, length):
+    """Latest EMA value, seeded with a simple average of the first `length`
+    values - the same way TradingView and the Vela chart work it out.
+    Returns None if there aren't enough values."""
+    if len(values) < length:
+        return None
+    alpha = 2 / (length + 1)
+    e = sum(values[:length]) / length
+    for v in values[length:]:
+        e = alpha * v + (1 - alpha) * e
+    return e
+
+
+def add_emas(stocks, charts):
+    """Give each stock its 9/21/50 EMA from its Yahoo daily closes.
+    Stocks with no Yahoo data or under 50 days of history are left out."""
+    ranked = []
+    for s in stocks:
+        closes = [b[4] for b in charts.get(ticker(s["symbol"]), [])]
+        values = [ema(closes, n) for n in (EMA_FAST, EMA_MID, EMA_SLOW)]
+        if None in values:
+            continue
+        s["EMA_FAST"], s["EMA_MID"], s["EMA_SLOW"] = values
+        ranked.append(s)
+    return ranked
 
 
 def industry_label(counts):
@@ -105,7 +138,7 @@ def perf_sort_key(s):
 
 def summarise(stocks):
     for s in stocks:
-        s["class"] = classify(s["close"], s["EMA20"], s["SMA50"])
+        s["class"] = classify(s["EMA_FAST"], s["EMA_MID"], s["EMA_SLOW"])
 
     totals = {k: sum(s["class"] == k for s in stocks) for k in ORDER}
 
@@ -385,11 +418,13 @@ def render(totals, sections, date_text):
 <div class="ihead"><h2>Industries · {n_ind}</h2>
 <span class="note">{MIN_STOCKS_PER_INDUSTRY}+ stocks · Strongest leaders / weakest laggards</span></div>
 {body}
-<footer><div>Leading: price above 20 EMA, 20 EMA above 50 SMA. Lagging: the reverse. Everything else: Mediocre.<br>
+<footer><div>Ranked the way Martin Luk ranks stocks, by how the 9, 21 and 50 day EMAs line up.<br>
+Leading: 9 EMA above 21 EMA above 50 EMA. Lagging: 9 below 21 below 50. Everything else: Mediocre.<br>
 Bars show the share leading, mediocre and lagging. The largest share sets the label. Ties go to Mediocre.<br>
 Click an industry to see its stocks, best one-month return first.<br>
 Click a stock to open its daily chart (1 year of prices from Yahoo Finance) with the
-<span style="color:#2962ff">20 EMA</span> and <span style="color:#f57c00">50 SMA</span>.<br>
+<span style="color:#2962ff">9 EMA</span>, <span style="color:#f57c00">21 EMA</span> and
+<span style="color:#8e24aa">50 EMA</span>.<br>
 1M is the median one-month return. Each stock counts equally. Small groups can be sensitive to individual stocks.</div>
 <div>Source / TradingView · Charts / Yahoo Finance, Vela by LuxAlgo</div></footer>
 </div>{MODAL}
@@ -401,18 +436,20 @@ def main():
     stocks = fetch_stocks()
     if len(stocks) < 100:
         sys.exit(f"Only {len(stocks)} stocks came back - something is wrong, not publishing.")
-    totals, sections = summarise(stocks)
+    # The ranking needs each stock's EMAs, so Yahoo prices come first.
+    charts = fetch_charts([ticker(s["symbol"]) for s in stocks])
+    ranked = add_emas(stocks, charts)
+    print(f"Yahoo prices for {len(charts)} of {len(stocks)} stocks; {len(ranked)} have 50+ days")
+    if len(ranked) < 100:
+        sys.exit(f"Only {len(ranked)} stocks could be ranked - Yahoo may be down, not publishing.")
+    totals, sections = summarise(ranked)
     date_text = datetime.now(timezone.utc).strftime("%B %-d, %Y")
     OUTPUT.parent.mkdir(parents=True, exist_ok=True)
     OUTPUT.write_text(render(totals, sections, date_text), encoding="utf-8")
     print(f"Wrote {OUTPUT}: {sum(totals.values())} stocks, totals {json.dumps(totals)}")
-    try:
-        wanted = page_tickers(sections)
-        charts = fetch_charts(wanted)
-        write_charts(charts, OUTPUT.parent / CHART_DIR)
-        print(f"Wrote daily charts for {len(charts)} of {len(set(wanted))} stocks")
-    except Exception as e:                                # noqa: BLE001
-        print(f"Charts skipped, page still published: {e}")
+    shown = set(page_tickers(sections))
+    write_charts({t: b for t, b in charts.items() if t in shown}, OUTPUT.parent / CHART_DIR)
+    print(f"Wrote daily charts for {len(shown)} stocks")
 
 
 if __name__ == "__main__":
