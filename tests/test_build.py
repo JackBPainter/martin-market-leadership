@@ -260,3 +260,14 @@ def test_render_stock_rows_open_charts():
     assert build.VELA_URL in page and build.VELA_SRI in page
     assert 'timeframe:\'D\'' in page                       # daily by default
     assert 'id="modal"' in page
+
+
+def test_charts_draw_the_same_averages_used_to_classify():
+    # classify() compares price with EMA20 and SMA50, so the chart must show exactly those
+    assert [(m["type"], m["length"]) for m in build.CHART_MAS] == [("ema", 20), ("sma", 50)]
+    assert "EMA20" in build.COLUMNS and "SMA50" in build.COLUMNS
+    totals, sections = build.summarise([make("Banks", LEADING)] * 10)
+    page = build.render(totals, sections, "December 13, 2026")
+    assert '"type": "ema", "length": 20' in page
+    assert '"type": "sma", "length": 50' in page
+    assert "addNativeIndicator(ma.type" in page
