@@ -1,3 +1,4 @@
+import json
 import random
 import sys
 from pathlib import Path
@@ -347,3 +348,160 @@ def test_no_hard_coded_page_colours_left_in_css():
     body_css = build.CSS.split("color-scheme:dark}", 1)[1]
     for c in ("#fff", "#1b2a3a", "#5b6b7c", "#e3e8ee"):
         assert c not in body_css
+
+
+# ---------- A: what changed since yesterday ----------
+@pytest.fixture(autouse=True)
+def no_site_url(monkeypatch):
+    monkeypatch.delenv("SITE_URL", raising=False)     # tests never read the live page
+
+
+def sections_for(labels):
+    """Build sections where each industry gets the given label."""
+    stocks = []
+    for name, cls in labels.items():
+        stocks += [dict(make(name, cls, 1.0), symbol=f"NYSE:{name[:3].upper()}")] * 10
+    return build.summarise(stocks)[1]
+
+
+def test_changes_spots_moves_up_down_and_new():
+    secs = sections_for({"Banks": LEADING, "Oil": LAGGING, "Semis": MEDIOCRE, "Fresh": LEADING})
+    base = {"date": "2026-12-12",
+            "labels": {"Banks": MEDIOCRE, "Oil": MEDIOCRE, "Semis": MEDIOCRE}}
+    assert build.changes(secs, base) == {
+        "Banks": ("up", MEDIOCRE), "Oil": ("down", MEDIOCRE), "Fresh": ("new", None)}
+
+
+def test_no_baseline_means_no_arrows():
+    secs = sections_for({"Banks": LEADING})
+    assert build.changes(secs, None) == {}
+
+
+def test_baseline_uses_yesterday_and_survives_a_same_day_rerun():
+    yesterday = {"date": "2026-12-12", "labels": {"Banks": LAGGING}, "prev": None}
+    base = build.baseline(yesterday, "2026-12-13")
+    assert base == {"date": "2026-12-12", "labels": {"Banks": LAGGING}}
+    # second run on the 13th: the live state is today's, so keep comparing with the 12th
+    first_run = build.make_state(sections_for({"Banks": LEADING}), "2026-12-13", base)
+    assert build.baseline(first_run, "2026-12-13") == base
+    assert build.baseline(None, "2026-12-13") is None
+    assert build.baseline({"oops": 1}, "2026-12-13") is None      # junk file is ignored
+
+
+def test_fetch_prev_state_never_breaks_the_build(monkeypatch):
+    class Resp:
+        def __init__(self, code, data): self.status_code, self._d = code, data
+        def json(self): return self._d
+
+    assert build.fetch_prev_state(None) is None
+    monkeypatch.setattr(build.requests, "get", lambda *a, **k: Resp(404, None))
+    assert build.fetch_prev_state("https://x.test/") is None
+    monkeypatch.setattr(build.requests, "get", lambda *a, **k: Resp(200, ["not", "a", "dict"]))
+    assert build.fetch_prev_state("https://x.test/") is None
+
+    def boom(*a, **k):
+        raise RuntimeError("no internet")
+    monkeypatch.setattr(build.requests, "get", boom)
+    assert build.fetch_prev_state("https://x.test/") is None
+    seen = []
+    monkeypatch.setattr(build.requests, "get",
+                        lambda url, **k: seen.append(url) or Resp(200, {"date": "d", "labels": {}}))
+    assert build.fetch_prev_state("https://x.test/site/") == {"date": "d", "labels": {}}
+    assert seen == ["https://x.test/site/state.json"]
+
+
+def test_render_shows_arrows_and_summary_line():
+    secs = sections_for({"Banks": LEADING, "Oil": LAGGING})
+    base = {"date": "2026-12-12", "labels": {"Banks": MEDIOCRE, "Oil": LEADING}}
+    page = build.render({LEADING: 10, MEDIOCRE: 0, LAGGING: 10}, secs, "December 13, 2026",
+                        moves=build.changes(secs, base), base=base)
+    assert "▲ up from Mediocre" in page and "▼ down from Leading" in page
+    assert "Since December 12:" in page and "1 moved up" in page and "1 moved down" in page
+
+
+def test_render_without_history_says_so():
+    secs = sections_for({"Banks": LEADING})
+    page = build.render({LEADING: 10, MEDIOCRE: 0, LAGGING: 0}, secs, "December 13, 2026")
+    assert "No earlier day to compare with yet" in page
+    assert "▲" not in page.split("<footer>")[0]
+
+
+def test_main_compares_with_the_live_page(tmp_path, monkeypatch):
+    random.seed(1)
+    inds = ["Semis", "Banks", "Software", "Oil"]
+    rows = [row(f"T{i}", 100, random.uniform(-10, 10), inds[i % 4]) for i in range(400)]
+    shapes = ["up", "down", "chop", "up"]
+
+    class Resp:
+        status_code = 200
+        def raise_for_status(self): pass
+        def json(self): return {"data": rows}
+
+    class Prev:
+        status_code = 200
+        def json(self): return {"date": "2000-01-01",
+                                "labels": {"Semis": LAGGING, "Banks": LAGGING}}
+
+    monkeypatch.setenv("SITE_URL", "https://example.test/")
+    monkeypatch.setattr(build.requests, "post", lambda *a, **k: Resp())
+    monkeypatch.setattr(build.requests, "get", lambda *a, **k: Prev())
+    monkeypatch.setattr(build.yf, "download", lambda tickers, **k: trend_frame(
+        tickers, lambda t: shapes[int(t[1:]) % 4]))
+    monkeypatch.setattr(build, "OUTPUT", tmp_path / "index.html")
+    build.main()
+    page = (tmp_path / "index.html").read_text()
+    assert "▲ up from Lagging" in page                       # Semis went Lagging -> Leading
+    assert "Since January 1:" in page
+    state = json.loads((tmp_path / "state.json").read_text())
+    assert state["labels"]["Semis"] == LEADING and state["labels"]["Banks"] == LAGGING
+    assert state["prev"]["date"] == "2000-01-01"
+
+
+# ---------- B: top leaders ----------
+def test_top_leaders_best_first_and_capped():
+    stocks = ([dict(make("Semis", LEADING, p), symbol=f"NYSE:L{p}") for p in range(30)] +
+              [dict(make("Oil", LAGGING, 99), symbol="NYSE:LAG")] +
+              [dict(make("Banks", LEADING, None), symbol="NYSE:NONE")])
+    build.summarise(stocks)
+    top = build.top_leaders(stocks, n=5)
+    assert [s["symbol"] for s in top] == ["NYSE:L29", "NYSE:L28", "NYSE:L27", "NYSE:L26", "NYSE:L25"]
+    assert all(s["class"] == LEADING for s in build.top_leaders(stocks, n=100))
+    assert build.top_leaders(stocks, n=100)[-1]["symbol"] == "NYSE:NONE"   # no 1M goes last
+
+
+def test_render_top_leaders_are_clickable_and_show_industry():
+    stocks = [dict(make("R&D Labs", LEADING, 4.0), symbol="NYSE:ABC")] * 10
+    totals, sections = build.summarise(stocks)
+    page = build.render(totals, sections, "December 13, 2026", leaders=stocks[:1])
+    assert "Top leaders · 1" in page
+    assert '<span class="ind">R&amp;D Labs</span>' in page
+    assert page.index("Top leaders") < page.index("Industries ·")
+    no_leaders = build.render(totals, sections, "December 13, 2026")
+    assert "Top leaders" not in no_leaders
+
+
+def test_main_writes_charts_for_top_leaders_too(tmp_path, monkeypatch):
+    # a leader whose industry is too small to show still gets a chart file
+    rows = [row(f"T{i}", 100, 1.0, "Semis") for i in range(150)] + [row("SOLO", 100, 50.0, "Tiny")]
+    class Resp:
+        def raise_for_status(self): pass
+        def json(self): return {"data": rows}
+    monkeypatch.setattr(build.requests, "post", lambda *a, **k: Resp())
+    monkeypatch.setattr(build.yf, "download", lambda tickers, **k: trend_frame(tickers, lambda t: "up"))
+    monkeypatch.setattr(build, "OUTPUT", tmp_path / "index.html")
+    build.main()
+    page = (tmp_path / "index.html").read_text()
+    assert '<b>SOLO</b><span class="ind">Tiny</span>' in page
+    assert (tmp_path / "charts" / "SOLO.json").exists()
+
+
+# ---------- D: ticker search ----------
+def test_render_has_search_box_with_every_ticker():
+    stocks = ([dict(make("Banks", LEADING, 1.0), symbol="NYSE:JPM")] * 5 +
+              [dict(make("Banks", LAGGING, 1.0), symbol="NYSE:BRK.B")] * 5)
+    totals, sections = build.summarise(stocks)
+    page = build.render(totals, sections, "December 13, 2026")
+    assert 'id="search"' in page and 'list="tickers"' in page
+    assert '<option value="BRK.B">' in page and '<option value="JPM">' in page
+    assert page.count('<option value="JPM">') == 1                   # no duplicates
+    assert "is not on today\\u2019s page" in page
