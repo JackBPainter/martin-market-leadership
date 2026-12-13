@@ -43,3 +43,42 @@ jobs:
     steps:
       - id: deployment
         uses: actions/deploy-pages@v4
+
+  # Posts a picture of the new page to Discord. Runs only after the page is live.
+  # Needs a repository secret called DISCORD_WEBHOOK_URL; without it this job
+  # does nothing and the run still shows green.
+  discord:
+    needs: deploy
+    runs-on: ubuntu-latest
+    env:
+      DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+      SITE_URL: https://${{ github.repository_owner }}.github.io/${{ github.event.repository.name }}/
+    steps:
+      - name: No Discord webhook saved, so skipping
+        if: env.DISCORD_WEBHOOK_URL == ''
+        run: echo "Add a DISCORD_WEBHOOK_URL repository secret to post to Discord."
+      - uses: actions/checkout@v4
+        if: env.DISCORD_WEBHOOK_URL != ''
+      - uses: actions/setup-python@v5
+        if: env.DISCORD_WEBHOOK_URL != ''
+        with:
+          python-version: "3.12"
+      - name: Install the screenshot browser
+        if: env.DISCORD_WEBHOOK_URL != ''
+        run: |
+          pip install -r requirements.txt -r requirements-discord.txt
+          python -m playwright install --with-deps chromium
+      - name: Get the page that was just published
+        if: env.DISCORD_WEBHOOK_URL != ''
+        uses: actions/download-artifact@v4
+        with:
+          name: github-pages
+      - name: Unpack it
+        if: env.DISCORD_WEBHOOK_URL != ''
+        run: mkdir -p site && tar -xf artifact.tar -C site
+      - name: Test the Discord step (stops here if anything is broken)
+        if: env.DISCORD_WEBHOOK_URL != ''
+        run: python -m pytest -q tests/test_discord_post.py
+      - name: Post to Discord
+        if: env.DISCORD_WEBHOOK_URL != ''
+        run: python discord_post.py
