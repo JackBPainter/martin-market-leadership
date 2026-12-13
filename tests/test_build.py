@@ -475,7 +475,8 @@ def test_render_top_leaders_are_clickable_and_show_industry():
     page = build.render(totals, sections, "December 13, 2026", leaders=stocks[:1])
     assert "Top leaders · 1" in page
     assert '<span class="ind">R&amp;D Labs</span>' in page
-    assert page.index("Top leaders") < page.index("Industries ·")
+    # at the bottom: after every industry group, just before the footer
+    assert page.index("Lagging ·") < page.index("Top leaders") < page.index("<footer>")
     no_leaders = build.render(totals, sections, "December 13, 2026")
     assert "Top leaders" not in no_leaders
 

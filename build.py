@@ -581,11 +581,11 @@ def render(totals, sections, date_text, leaders=(), moves=None, base=None):
 <div class="hero"><div><h1>Market leadership</h1>
 <div class="sub">{total} classified stocks</div></div>
 <div class="totals"><div class="tnums">{tnums}</div>{bar(pct)}</div></div>
-{leaders_section(leaders)}
 <div class="ihead"><h2>Industries · {n_ind}</h2>
 <span class="note">{MIN_STOCKS_PER_INDUSTRY}+ stocks · Strongest leaders / weakest laggards</span></div>
 {since_line(moves or dict(), base)}
 {body}
+{leaders_section(leaders)}
 <footer><div>Ranked the way Martin Luk ranks stocks, by how the 9, 21 and 50 day EMAs line up.<br>
 Leading: 9 EMA above 21 EMA above 50 EMA. Lagging: 9 below 21 below 50. Everything else: Mediocre.<br>
 Bars show the share leading, mediocre and lagging. The largest share sets the label. Ties go to Mediocre.<br>
