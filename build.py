@@ -9,6 +9,7 @@ Run:  python build.py
 """
 import html
 import json
+import os
 import re
 import statistics
 import sys
@@ -23,10 +24,12 @@ MIN_MARKET_CAP = 2_000_000_000      # $2B and up
 MIN_PRICE = 5                       # $5 and up
 MIN_DOLLAR_VOLUME = 20_000_000      # 30-day avg volume x price
 MIN_STOCKS_PER_INDUSTRY = 10        # smaller industries are hidden
+TOP_LEADERS = 20                    # how many stocks the "Top leaders" list shows
 OUTPUT = Path("site/index.html")
 CHART_DIR = "charts"                # daily price files go in site/charts/
 CHART_PERIOD = "1y"                 # how much daily history each chart shows
 CHART_BATCH = 100                   # tickers per yFinance download
+STATE_FILE = "state.json"           # today's industry labels, read back tomorrow
 EMA_FAST, EMA_MID, EMA_SLOW = 9, 21, 50   # Martin Luk's three EMAs
 # ---------------------------------------------
 
@@ -173,6 +176,69 @@ def summarise(stocks):
     return totals, sections
 
 
+def top_leaders(stocks, n=TOP_LEADERS):
+    """The best leading stocks across every industry, best one-month return
+    first. Call after summarise(), which gives each stock its class."""
+    leaders = [s for s in stocks if s.get("class") == LEADING]
+    return sorted(leaders, key=perf_sort_key)[:n]
+
+
+# ---------------- What changed since yesterday ----------------
+def industry_labels(sections):
+    """{industry name: label} for every industry on the page."""
+    return {i["name"]: k for k in ORDER for i in sections[k]}
+
+
+def baseline(prev_state, today):
+    """Which earlier day to compare with. prev_state is the state.json the
+    live page published last time (or None). If that was built today too
+    (a re-run), compare with the day before it instead, so the arrows don't
+    vanish on a second run."""
+    if not prev_state or not isinstance(prev_state.get("labels"), dict):
+        return None
+    if prev_state.get("date") == today:
+        return prev_state.get("prev")
+    return {"date": prev_state.get("date"), "labels": prev_state["labels"]}
+
+
+def make_state(sections, today, base):
+    return {"date": today, "labels": industry_labels(sections), "prev": base}
+
+
+def changes(sections, base):
+    """{industry name: (direction, old label)} for industries whose label
+    moved since the baseline day. direction is 'up', 'down' or 'new'."""
+    if not base:
+        return {}
+    old = base.get("labels") or {}
+    out = {}
+    for name, label in industry_labels(sections).items():
+        before = old.get(name)
+        if before not in ORDER:
+            out[name] = ("new", None)
+        elif before != label:
+            up = ORDER.index(label) < ORDER.index(before)
+            out[name] = ("up" if up else "down", before)
+    return out
+
+
+def fetch_prev_state(site_url):
+    """Download the state.json the live page published last time.
+    Any problem just means no arrows today - the page still publishes."""
+    if not site_url:
+        return None
+    try:
+        r = requests.get(site_url.rstrip("/") + "/" + STATE_FILE, timeout=30)
+        if r.status_code != 200:
+            print(f"No earlier state to compare with (HTTP {r.status_code})")
+            return None
+        data = r.json()
+        return data if isinstance(data, dict) else None
+    except Exception as e:                                # noqa: BLE001
+        print(f"Could not read earlier state: {e}")
+        return None
+
+
 # ---------------- Daily chart data (yFinance) ----------------
 def ticker(symbol):
     """'NASDAQ:AAPL' -> 'AAPL'."""
@@ -245,9 +311,9 @@ def write_charts(charts, folder):
         (folder / chart_file(t)).write_text(json.dumps(bars, separators=(",", ":")))
 
 
-def page_tickers(sections):
+def page_tickers(sections, leaders=()):
     return [ticker(s["symbol"]) for items in sections.values() for i in items
-            for k in ORDER for s in i["stocks"][k]]
+            for k in ORDER for s in i["stocks"][k]] + [ticker(s["symbol"]) for s in leaders]
 
 
 # ---------------- HTML ----------------
@@ -309,6 +375,22 @@ font-size:13px;line-height:1.7;display:flex;justify-content:space-between;gap:16
 @media (max-width:900px){.grid{grid-template-columns:repeat(2,1fr)}}
 @media (max-width:600px){.grid{grid-template-columns:1fr}.stocks{grid-template-columns:1fr}h1{font-size:30px}
 .tnum b{font-size:24px}.tnum span{font-size:13px}.wrap{padding:20px 16px 30px}}
+.tools{display:flex;gap:10px;align-items:center}
+.search{display:flex;gap:6px;align-items:center}
+.search input{border:1px solid var(--line);background:var(--bg);color:var(--fg);border-radius:16px;
+padding:4px 12px;font-size:13px;width:150px}
+.smsg{font-size:13px;color:var(--muted)}
+.srow.hit{animation:hit 2.4s ease-out}
+@keyframes hit{0%,40%{background:#ffd54a66}100%{background:transparent}}
+.move{font-size:12px;font-weight:600;margin-left:8px;white-space:nowrap}
+.move.up{color:var(--cL)}.move.down{color:var(--cG)}.move.new{color:var(--muted)}
+.since{color:var(--muted);font-size:14px;margin-top:8px}
+.leaders{display:grid;grid-template-columns:repeat(4,1fr);column-gap:28px;margin-top:10px}
+.leaders .srow span.ind{color:var(--muted);font-size:12px;flex:1;margin:0 8px;
+overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+@media (max-width:900px){.leaders{grid-template-columns:repeat(2,1fr)}}
+@media (max-width:600px){.leaders{grid-template-columns:1fr}.date{flex-wrap:wrap;gap:8px}
+.search input{width:120px}}
 .theme{border:1px solid var(--line);background:var(--panel);color:var(--fg);border-radius:16px;
 padding:4px 12px;font-size:13px;cursor:pointer}.theme:hover{background:var(--hover)}
 """
@@ -341,13 +423,59 @@ def stock_lists(i):
     return f'<div class="stocks">{cols}</div>'
 
 
-def card(i):
+MOVE_TEXT = {"up": "▲ up from {}", "down": "▼ down from {}", "new": "New"}
+
+
+def move_badge(move):
+    if not move:
+        return ""
+    direction, before = move
+    text = MOVE_TEXT[direction].format(before)
+    return f'<span class="move {direction}" title="Changed since the last update">{html.escape(text)}</span>'
+
+
+def leader_row(s):
+    p = s.get("Perf.1M")
+    p_txt = '<span class="none">1M n/a</span>' if p is None else f"1M {p:+.2f}%"
+    t = ticker(s.get("symbol", "?"))
+    return (f'<div class="srow" role="button" tabindex="0" title="Open daily chart" '
+            f'data-t="{html.escape(t)}" data-f="{html.escape(chart_file(t))}">'
+            f'<b>{html.escape(t)}</b><span class="ind">{html.escape(s.get("industry", ""))}</span>'
+            f'<span>{p_txt}</span></div>')
+
+
+def leaders_section(leaders):
+    if not leaders:
+        return ""
+    rows = "".join(leader_row(s) for s in leaders)
+    return (f'<div class="ihead"><h2>Top leaders · {len(leaders)}</h2>'
+            f'<span class="note">Leading stocks from every industry · best one-month return first</span></div>'
+            f'<div class="leaders">{rows}</div>')
+
+
+def since_line(moves, base):
+    """One sentence under the industries heading about what changed."""
+    if not base or not base.get("date"):
+        return '<div class="since">No earlier day to compare with yet. Arrows start from the next update.</div>'
+    try:
+        when = datetime.strptime(base["date"], "%Y-%m-%d").strftime("%B %-d")
+    except (TypeError, ValueError):
+        when = "the last update"
+    up = sum(d == "up" for d, _ in moves.values())
+    down = sum(d == "down" for d, _ in moves.values())
+    if not up and not down:
+        return f'<div class="since">No industry changed group since {html.escape(when)}.</div>'
+    return (f'<div class="since">Since {html.escape(when)}: '
+            f'<span class="cL">{up} moved up</span>, <span class="cG">{down} moved down</span>.</div>')
+
+
+def card(i, move=None):
     m = i["median_1m"]
     m_txt = "1M n/a" if m is None else f"1M {m:+.2f}%"
     pcts = "".join(
         f'<span><span class="dot {CLS[k]}"></span>{round(i["pct"][k])}%</span>' for k in ORDER)
     return (f'<details class="card"><summary>'
-            f'<div class="name">{html.escape(i["name"])}<span class="chev">▶</span></div>'
+            f'<div class="name">{html.escape(i["name"])}{move_badge(move)}<span class="chev">▶</span></div>'
             f'<div class="meta"><span>{i["n"]} stocks</span><span>{m_txt}</span></div>'
             f'{bar(i["pct"])}<div class="pcts">{pcts}</div></summary>'
             f'{stock_lists(i)}</details>')
@@ -407,6 +535,16 @@ function open(t,f){
 document.addEventListener('click',function(e){
   var row=e.target.closest('.srow[data-t]');if(row){open(row.dataset.t,row.dataset.f);return;}
   if(e.target===modal||e.target.closest('#mclose'))close();});
+var form=document.getElementById('search'),q=document.getElementById('q'),
+    smsg=document.getElementById('smsg');
+form.addEventListener('submit',function(e){
+  e.preventDefault();var t=q.value.trim().toUpperCase().replace(/^[A-Z]+:/,'');smsg.textContent='';
+  if(!t)return;
+  var row=document.querySelector('details.card .srow[data-t="'+(window.CSS&&CSS.escape?CSS.escape(t):t)+'"]');
+  if(!row){smsg.textContent=t+' is not on today\\u2019s page';return;}
+  var card=row.closest('details.card');if(card)card.open=true;
+  row.classList.remove('hit');void row.offsetWidth;row.classList.add('hit');
+  row.scrollIntoView({block:'center'});q.value='';open(row.dataset.t,row.dataset.f);});
 document.addEventListener('keydown',function(e){
   if(e.key==='Escape'&&modal.classList.contains('show'))close();
   var row=e.target.closest&&e.target.closest('.srow[data-t]');
@@ -415,17 +553,18 @@ document.addEventListener('keydown',function(e){
 """
 
 
-def render(totals, sections, date_text):
+def render(totals, sections, date_text, leaders=(), moves=None, base=None):
     total = sum(totals.values()) or 1
     pct = {k: totals[k] / total * 100 for k in ORDER}
     n_ind = sum(len(v) for v in sections.values())
     tnums = "".join(
         f'<div class="tnum"><b class="c{CLS[k]}">{pct[k]:.1f}%</b>'
         f'<span>{k} ({totals[k]})</span></div>' for k in ORDER)
+    options = "".join(f'<option value="{html.escape(t)}">' for t in sorted(set(page_tickers(sections))))
     body = ""
     for k in ORDER:
         items = sections[k]
-        cards = "".join(card(i) for i in items) or '<div class="empty">None today</div>'
+        cards = "".join(card(i, (moves or {}).get(i["name"])) for i in items) or '<div class="empty">None today</div>'
         body += (f'<h3 class="c{CLS[k]}">{k} · {len(items)}</h3>'
                  f'<div class="grid">{cards}</div>')
     return f"""<!DOCTYPE html>
@@ -434,17 +573,24 @@ def render(totals, sections, date_text):
 <title>Market leadership · {date_text}</title>
 <script>{THEME_BOOT}</script><style>{CSS}</style></head>
 <body><div class="wrap">
-<div class="date"><span>{date_text}</span><button class="theme" id="theme" type="button"></button></div>
+<div class="date"><span>{date_text}</span><div class="tools">
+<form class="search" id="search" role="search"><input id="q" list="tickers" placeholder="Find a ticker" aria-label="Find a ticker" autocomplete="off" spellcheck="false">
+<span class="smsg" id="smsg" aria-live="polite"></span></form>
+<button class="theme" id="theme" type="button"></button></div></div>
+<datalist id="tickers">{options}</datalist>
 <div class="hero"><div><h1>Market leadership</h1>
 <div class="sub">{total} classified stocks</div></div>
 <div class="totals"><div class="tnums">{tnums}</div>{bar(pct)}</div></div>
+{leaders_section(leaders)}
 <div class="ihead"><h2>Industries · {n_ind}</h2>
 <span class="note">{MIN_STOCKS_PER_INDUSTRY}+ stocks · Strongest leaders / weakest laggards</span></div>
+{since_line(moves or dict(), base)}
 {body}
 <footer><div>Ranked the way Martin Luk ranks stocks, by how the 9, 21 and 50 day EMAs line up.<br>
 Leading: 9 EMA above 21 EMA above 50 EMA. Lagging: 9 below 21 below 50. Everything else: Mediocre.<br>
 Bars show the share leading, mediocre and lagging. The largest share sets the label. Ties go to Mediocre.<br>
 Click an industry to see its stocks, best one-month return first.<br>
+▲ / ▼ mark industries that changed group since the last update. Type a ticker in the search box to jump to it.<br>
 Click a stock to open its daily chart (1 year of prices from Yahoo Finance) with the
 <span style="color:#2962ff">9 EMA</span>, <span style="color:#f57c00">21 EMA</span> and
 <span style="color:#8e24aa">50 EMA</span>.<br>
@@ -466,11 +612,16 @@ def main():
     if len(ranked) < 100:
         sys.exit(f"Only {len(ranked)} stocks could be ranked - Yahoo may be down, not publishing.")
     totals, sections = summarise(ranked)
-    date_text = datetime.now(timezone.utc).strftime("%B %-d, %Y")
+    leaders = top_leaders(ranked)
+    now = datetime.now(timezone.utc)
+    today, date_text = now.strftime("%Y-%m-%d"), now.strftime("%B %-d, %Y")
+    base = baseline(fetch_prev_state(os.environ.get("SITE_URL")), today)
+    moves = changes(sections, base)
     OUTPUT.parent.mkdir(parents=True, exist_ok=True)
-    OUTPUT.write_text(render(totals, sections, date_text), encoding="utf-8")
+    OUTPUT.write_text(render(totals, sections, date_text, leaders, moves, base), encoding="utf-8")
+    (OUTPUT.parent / STATE_FILE).write_text(json.dumps(make_state(sections, today, base)))
     print(f"Wrote {OUTPUT}: {sum(totals.values())} stocks, totals {json.dumps(totals)}")
-    shown = set(page_tickers(sections))
+    shown = set(page_tickers(sections, leaders))
     write_charts({t: b for t, b in charts.items() if t in shown}, OUTPUT.parent / CHART_DIR)
     print(f"Wrote daily charts for {len(shown)} stocks")
 
