@@ -36,6 +36,12 @@ COLUMNS = ["name", "close", "EMA20", "SMA50", "Perf.1M", "industry",
 VELA_URL = "https://cdn.jsdelivr.net/npm/@luxalgo/vela@0.11.2/dist/vela.global.min.js"
 VELA_SRI = "sha384-nmheChB/GGQRznCsxWD9/m/EL9o59NDFriDcv3M9YjdieEEVBJbLoI0+SCz9YR3c"
 
+# Lines drawn on every chart: the same two averages classify() uses.
+CHART_MAS = [
+    {"type": "ema", "length": 20, "color": "#2962ff"},   # blue
+    {"type": "sma", "length": 50, "color": "#f57c00"},   # orange
+]
+
 LEADING, MEDIOCRE, LAGGING = "Leading", "Mediocre", "Lagging"
 ORDER = [LEADING, MEDIOCRE, LAGGING]
 
@@ -339,7 +345,9 @@ function open(t,f){
     if(my!==token)return;
     var data=res[1].map(function(b){return{time:b[0],open:b[1],high:b[2],low:b[3],close:b[4],volume:b[5]};});
     if(!data.length)throw new Error('No chart data for '+t+' today.');
-    say('');chart=new res[0].Vela(box,{data:data,timeframe:'D',theme:'light'});})
+    say('');chart=new res[0].Vela(box,{data:data,timeframe:'D',theme:'light'});
+    CHART_MAS.forEach(function(ma){
+      chart.addNativeIndicator(ma.type,{inputs:{length:ma.length,color:ma.color}});});})
   .catch(function(e){if(my===token)say(e.message);});}
 document.addEventListener('click',function(e){
   var row=e.target.closest('.srow[data-t]');if(row){open(row.dataset.t,row.dataset.f);return;}
@@ -380,11 +388,12 @@ def render(totals, sections, date_text):
 <footer><div>Leading: price above 20 EMA, 20 EMA above 50 SMA. Lagging: the reverse. Everything else: Mediocre.<br>
 Bars show the share leading, mediocre and lagging. The largest share sets the label. Ties go to Mediocre.<br>
 Click an industry to see its stocks, best one-month return first.<br>
-Click a stock to open its daily chart (1 year of prices from Yahoo Finance).<br>
+Click a stock to open its daily chart (1 year of prices from Yahoo Finance) with the
+<span style="color:#2962ff">20 EMA</span> and <span style="color:#f57c00">50 SMA</span>.<br>
 1M is the median one-month return. Each stock counts equally. Small groups can be sensitive to individual stocks.</div>
 <div>Source / TradingView · Charts / Yahoo Finance, Vela by LuxAlgo</div></footer>
 </div>{MODAL}
-<script>var VELA_URL={json.dumps(VELA_URL)},VELA_SRI={json.dumps(VELA_SRI)},CHART_DIR={json.dumps(CHART_DIR)};{JS}</script>
+<script>var VELA_URL={json.dumps(VELA_URL)},VELA_SRI={json.dumps(VELA_SRI)},CHART_DIR={json.dumps(CHART_DIR)},CHART_MAS={json.dumps(CHART_MAS)};{JS}</script>
 </body></html>"""
 
 
