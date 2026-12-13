@@ -8,12 +8,14 @@ Run:  python build.py
 """
 import html
 import json
+import re
 import statistics
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
 import requests
+import yfinance as yf
 
 # ---------- Settings you can change ----------
 MIN_MARKET_CAP = 2_000_000_000      # $2B and up
@@ -21,11 +23,18 @@ MIN_PRICE = 5                       # $5 and up
 MIN_DOLLAR_VOLUME = 20_000_000      # 30-day avg volume x price
 MIN_STOCKS_PER_INDUSTRY = 10        # smaller industries are hidden
 OUTPUT = Path("site/index.html")
+CHART_DIR = "charts"                # daily price files go in site/charts/
+CHART_PERIOD = "1y"                 # how much daily history each chart shows
+CHART_BATCH = 100                   # tickers per yFinance download
 # ---------------------------------------------
 
 SCAN_URL = "https://scanner.tradingview.com/america/scan"
 COLUMNS = ["name", "close", "EMA20", "SMA50", "Perf.1M", "industry",
            "market_cap_basic", "average_volume_30d_calc"]
+
+# Vela chart library (LuxAlgo, Apache-2.0), pinned so it can't change under us.
+VELA_URL = "https://cdn.jsdelivr.net/npm/@luxalgo/vela@0.11.2/dist/vela.global.min.js"
+VELA_SRI = "sha384-nmheChB/GGQRznCsxWD9/m/EL9o59NDFriDcv3M9YjdieEEVBJbLoI0+SCz9YR3c"
 
 LEADING, MEDIOCRE, LAGGING = "Leading", "Mediocre", "Lagging"
 ORDER = [LEADING, MEDIOCRE, LAGGING]
@@ -125,6 +134,83 @@ def summarise(stocks):
     return totals, sections
 
 
+# ---------------- Daily chart data (yFinance) ----------------
+def ticker(symbol):
+    """'NASDAQ:AAPL' -> 'AAPL'."""
+    return symbol.split(":")[-1]
+
+
+def yahoo_symbol(t):
+    """TradingView writes share classes as BRK.B, Yahoo as BRK-B."""
+    return t.replace(".", "-")
+
+
+def chart_file(t):
+    """Safe file name for a ticker's price file."""
+    return re.sub(r"[^A-Za-z0-9.\-]", "_", t) + ".json"
+
+
+def bars_from_frame(frame):
+    """One ticker's yFinance table -> [[time_ms, open, high, low, close, volume], ...]."""
+    bars = []
+    for ts, r in frame.iterrows():
+        vals = [r.get(k) for k in ("Open", "High", "Low", "Close")]
+        if any(v is None or v != v for v in vals):      # v != v catches NaN
+            continue
+        vol = r.get("Volume")
+        vol = 0 if vol is None or vol != vol else int(vol)
+        ms = int(ts.timestamp() * 1000)
+        bars.append([ms] + [round(float(v), 4) for v in vals] + [vol])
+    return bars
+
+
+def pick(df, ysym):
+    """Pull one ticker's columns out of a multi-ticker yFinance download."""
+    if getattr(df.columns, "nlevels", 1) < 2:
+        return df
+    for level in (0, 1):
+        if ysym in df.columns.get_level_values(level):
+            return df.xs(ysym, axis=1, level=level)
+    return None
+
+
+def fetch_charts(tickers):
+    """Download daily bars for every ticker. Returns {ticker: bars}.
+    A failed batch or ticker is skipped - the page still publishes."""
+    out = {}
+    tickers = sorted(set(tickers))
+    for start in range(0, len(tickers), CHART_BATCH):
+        batch = tickers[start:start + CHART_BATCH]
+        ysyms = [yahoo_symbol(t) for t in batch]
+        try:
+            df = yf.download(ysyms, period=CHART_PERIOD, interval="1d", group_by="ticker",
+                             auto_adjust=False, threads=True, progress=False)
+        except Exception as e:                            # noqa: BLE001
+            print(f"yFinance batch {start // CHART_BATCH + 1} failed: {e}")
+            continue
+        if df is None or df.empty:
+            continue
+        for t, ysym in zip(batch, ysyms):
+            frame = pick(df, ysym)
+            if frame is None:
+                continue
+            bars = bars_from_frame(frame)
+            if bars:
+                out[t] = bars
+    return out
+
+
+def write_charts(charts, folder):
+    folder.mkdir(parents=True, exist_ok=True)
+    for t, bars in charts.items():
+        (folder / chart_file(t)).write_text(json.dumps(bars, separators=(",", ":")))
+
+
+def page_tickers(sections):
+    return [ticker(s["symbol"]) for items in sections.values() for i in items
+            for k in ORDER for s in i["stocks"][k]]
+
+
 # ---------------- HTML ----------------
 CSS = """
 *{box-sizing:border-box}body{margin:0;background:#fff;color:#1b2a3a;
@@ -163,6 +249,18 @@ details.card[open]{grid-column:1/-1;background:#f7f9fb;padding-left:14px;padding
 .srow{display:flex;justify-content:space-between;font-size:14px;padding:4px 0;
 border-bottom:1px solid #e3e8ee}.srow b{font-weight:600}
 .srow .none{color:#5b6b7c}
+.srow[data-t]{cursor:pointer}.srow[data-t]:hover,.srow[data-t]:focus{background:#e9eef4;outline:none}
+.modal{position:fixed;inset:0;background:rgba(15,25,35,.55);display:none;align-items:center;
+justify-content:center;z-index:50;padding:20px}.modal.show{display:flex}
+.mbox{background:#fff;border-radius:10px;width:min(1100px,100%);height:min(680px,100%);
+display:flex;flex-direction:column;overflow:hidden;box-shadow:0 10px 40px rgba(0,0,0,.3)}
+.mhead{display:flex;justify-content:space-between;align-items:center;padding:10px 16px;
+border-bottom:1px solid #e3e8ee}.mhead b{font-size:18px}
+.mclose{border:0;background:none;font-size:26px;line-height:1;cursor:pointer;color:#5b6b7c}
+#chart{flex:1;position:relative;min-height:0}
+.mstatus{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;
+color:#5b6b7c;font-size:15px;text-align:center;padding:20px}
+@media (max-width:600px){.modal{padding:0}.mbox{border-radius:0;height:100%}}
 footer{margin-top:30px;padding-top:14px;border-top:1px solid #e3e8ee;color:#5b6b7c;
 font-size:13px;line-height:1.7;display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap}
 @media (max-width:900px){.grid{grid-template-columns:repeat(2,1fr)}}
@@ -178,16 +276,13 @@ def bar(pct):
         f'<div class="{CLS[k]}" style="width:{pct[k]:.2f}%"></div>' for k in ORDER) + "</div>"
 
 
-def ticker(symbol):
-    """'NASDAQ:AAPL' -> 'AAPL'."""
-    return symbol.split(":")[-1]
-
-
 def stock_row(s):
     p = s.get("Perf.1M")
     p_txt = '<span class="none">1M n/a</span>' if p is None else f"1M {p:+.2f}%"
-    return (f'<div class="srow"><b>{html.escape(ticker(s.get("symbol", "?")))}</b>'
-            f'<span>{p_txt}</span></div>')
+    t = ticker(s.get("symbol", "?"))
+    return (f'<div class="srow" role="button" tabindex="0" title="Open daily chart" '
+            f'data-t="{html.escape(t)}" data-f="{html.escape(chart_file(t))}">'
+            f'<b>{html.escape(t)}</b><span>{p_txt}</span></div>')
 
 
 def stock_lists(i):
@@ -211,6 +306,50 @@ def card(i):
             f'<div class="meta"><span>{i["n"]} stocks</span><span>{m_txt}</span></div>'
             f'{bar(i["pct"])}<div class="pcts">{pcts}</div></summary>'
             f'{stock_lists(i)}</details>')
+
+
+MODAL = """<div class="modal" id="modal" aria-hidden="true"><div class="mbox" role="dialog" aria-modal="true">
+<div class="mhead"><b id="mtitle"></b><span class="note">Daily</span>
+<button class="mclose" id="mclose" aria-label="Close chart">&times;</button></div>
+<div id="chart"><div class="mstatus" id="mstatus"></div></div></div></div>"""
+
+JS = """
+(function(){
+var modal=document.getElementById('modal'),box=document.getElementById('chart'),
+    status=document.getElementById('mstatus'),title=document.getElementById('mtitle'),
+    chart=null,loading=null,token=0;
+function say(t){status.textContent=t;status.style.display=t?'flex':'none';}
+function loadVela(){
+  if(window.Vela&&window.Vela.Vela)return Promise.resolve(window.Vela);
+  if(!loading)loading=new Promise(function(ok,bad){
+    var s=document.createElement('script');s.src=VELA_URL;s.integrity=VELA_SRI;s.crossOrigin='anonymous';
+    s.onload=function(){ok(window.Vela);};
+    s.onerror=function(){loading=null;bad(new Error('Could not load the chart library.'));};
+    document.head.appendChild(s);});
+  return loading;}
+function clear(){if(chart){try{chart.destroy();}catch(e){}chart=null;}
+  Array.prototype.slice.call(box.children).forEach(function(c){if(c!==status)box.removeChild(c);});}
+function close(){token++;clear();modal.classList.remove('show');modal.setAttribute('aria-hidden','true');}
+function open(t,f){
+  var my=++token;clear();title.textContent=t;say('Loading '+t+'\\u2026');
+  modal.classList.add('show');modal.setAttribute('aria-hidden','false');
+  Promise.all([loadVela(),fetch(CHART_DIR+'/'+encodeURIComponent(f)).then(function(r){
+      if(!r.ok)throw new Error('No chart data for '+t+' today.');return r.json();})])
+  .then(function(res){
+    if(my!==token)return;
+    var data=res[1].map(function(b){return{time:b[0],open:b[1],high:b[2],low:b[3],close:b[4],volume:b[5]};});
+    if(!data.length)throw new Error('No chart data for '+t+' today.');
+    say('');chart=new res[0].Vela(box,{data:data,timeframe:'D',theme:'light'});})
+  .catch(function(e){if(my===token)say(e.message);});}
+document.addEventListener('click',function(e){
+  var row=e.target.closest('.srow[data-t]');if(row){open(row.dataset.t,row.dataset.f);return;}
+  if(e.target===modal||e.target.closest('#mclose'))close();});
+document.addEventListener('keydown',function(e){
+  if(e.key==='Escape'&&modal.classList.contains('show'))close();
+  var row=e.target.closest&&e.target.closest('.srow[data-t]');
+  if(row&&(e.key==='Enter'||e.key===' ')){e.preventDefault();open(row.dataset.t,row.dataset.f);}});
+})();
+"""
 
 
 def render(totals, sections, date_text):
@@ -241,9 +380,12 @@ def render(totals, sections, date_text):
 <footer><div>Leading: price above 20 EMA, 20 EMA above 50 SMA. Lagging: the reverse. Everything else: Mediocre.<br>
 Bars show the share leading, mediocre and lagging. The largest share sets the label. Ties go to Mediocre.<br>
 Click an industry to see its stocks, best one-month return first.<br>
+Click a stock to open its daily chart (1 year of prices from Yahoo Finance).<br>
 1M is the median one-month return. Each stock counts equally. Small groups can be sensitive to individual stocks.</div>
-<div>Source / TradingView</div></footer>
-</div></body></html>"""
+<div>Source / TradingView · Charts / Yahoo Finance, Vela by LuxAlgo</div></footer>
+</div>{MODAL}
+<script>var VELA_URL={json.dumps(VELA_URL)},VELA_SRI={json.dumps(VELA_SRI)},CHART_DIR={json.dumps(CHART_DIR)};{JS}</script>
+</body></html>"""
 
 
 def main():
@@ -255,6 +397,13 @@ def main():
     OUTPUT.parent.mkdir(parents=True, exist_ok=True)
     OUTPUT.write_text(render(totals, sections, date_text), encoding="utf-8")
     print(f"Wrote {OUTPUT}: {sum(totals.values())} stocks, totals {json.dumps(totals)}")
+    try:
+        wanted = page_tickers(sections)
+        charts = fetch_charts(wanted)
+        write_charts(charts, OUTPUT.parent / CHART_DIR)
+        print(f"Wrote daily charts for {len(charts)} of {len(set(wanted))} stocks")
+    except Exception as e:                                # noqa: BLE001
+        print(f"Charts skipped, page still published: {e}")
 
 
 if __name__ == "__main__":

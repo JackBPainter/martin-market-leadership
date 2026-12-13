@@ -2,11 +2,39 @@ import random
 import sys
 from pathlib import Path
 
+import pandas as pd
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import build  # noqa: E402
 from build import LEADING, MEDIOCRE, LAGGING  # noqa: E402
+
+
+# ---------- fake Yahoo Finance (tests never touch the internet) ----------
+def fake_frame(tickers, days=5, missing=()):
+    """Looks like yf.download(..., group_by='ticker'): columns are (ticker, field)."""
+    idx = pd.date_range("2026-12-01", periods=days, freq="D")
+    cols, data = [], {}
+    for t in tickers:
+        if t in missing:
+            continue
+        for f, base in (("Open", 10), ("High", 12), ("Low", 9), ("Close", 11),
+                        ("Adj Close", 11), ("Volume", 1000)):
+            cols.append((t, f))
+            data[(t, f)] = [base + i for i in range(days)]
+    return pd.DataFrame(data, index=idx, columns=pd.MultiIndex.from_tuples(cols))
+
+
+@pytest.fixture(autouse=True)
+def fake_yahoo(monkeypatch):
+    calls = []
+
+    def download(tickers, **kw):
+        calls.append(list(tickers))
+        return fake_frame(tickers)
+
+    monkeypatch.setattr(build.yf, "download", download)
+    return calls
 
 
 # ---------- classify ----------
@@ -119,6 +147,8 @@ def test_main_end_to_end(tmp_path, monkeypatch):
     page = (tmp_path / "index.html").read_text()
     assert "400 classified stocks" in page
     assert "Industries · 4" in page
+    charts = sorted(p.name for p in (tmp_path / "charts").iterdir())
+    assert len(charts) == 400 and "T0.json" in charts     # one price file per stock
 
 
 def test_main_refuses_to_publish_tiny_result(tmp_path, monkeypatch):
@@ -165,3 +195,68 @@ def test_render_industry_is_clickable_and_lists_tickers():
 def test_ticker_strips_exchange():
     assert build.ticker("NASDAQ:AAPL") == "AAPL"
     assert build.ticker("AAPL") == "AAPL"
+
+
+
+# ---------- daily charts (yFinance + Vela) ----------
+def test_yahoo_symbol_and_file_names():
+    assert build.yahoo_symbol("BRK.B") == "BRK-B"
+    assert build.yahoo_symbol("AAPL") == "AAPL"
+    assert build.chart_file("BRK.B") == "BRK.B.json"
+    assert build.chart_file("../x") == ".._x.json"       # no sneaky paths
+
+
+def test_bars_from_frame_skips_gaps_and_uses_ms():
+    frame = fake_frame(["AAA"], days=3)["AAA"].copy()
+    frame.iloc[1, frame.columns.get_loc("Close")] = float("nan")   # a missing day
+    bars = build.bars_from_frame(frame)
+    assert len(bars) == 2
+    assert bars[0] == [1796083200000, 10.0, 12.0, 9.0, 11.0, 1000]  # 2026-12-01 in ms
+
+
+def test_fetch_charts_batches_and_maps_share_classes(monkeypatch, fake_yahoo):
+    monkeypatch.setattr(build, "CHART_BATCH", 2)
+    out = build.fetch_charts(["AAPL", "BRK.B", "MSFT", "AAPL"])
+    assert sorted(out) == ["AAPL", "BRK.B", "MSFT"]
+    assert fake_yahoo == [["AAPL", "BRK-B"], ["MSFT"]]     # 2 per batch, Yahoo spelling
+    assert len(out["MSFT"]) == 5
+
+
+def test_fetch_charts_survives_a_failed_batch_and_missing_ticker(monkeypatch):
+    monkeypatch.setattr(build, "CHART_BATCH", 2)
+
+    def download(tickers, **kw):
+        if "BAD" in tickers:
+            raise RuntimeError("Yahoo said no")
+        return fake_frame(tickers, missing={"GONE"})
+
+    monkeypatch.setattr(build.yf, "download", download)
+    out = build.fetch_charts(["AAA", "BAD", "GONE", "ZZZ"])
+    assert sorted(out) == ["ZZZ"]       # AAA+BAD batch failed, GONE had no data
+
+
+def test_page_still_publishes_if_yahoo_is_down(tmp_path, monkeypatch):
+    rows = [row(f"T{i}", 110, 105, 100, 1.0, "Semis") for i in range(150)]
+
+    class Resp:
+        def raise_for_status(self): pass
+        def json(self): return {"data": rows}
+
+    def boom(*a, **k):
+        raise RuntimeError("no internet")
+
+    monkeypatch.setattr(build.requests, "post", lambda *a, **k: Resp())
+    monkeypatch.setattr(build.yf, "download", boom)
+    monkeypatch.setattr(build, "OUTPUT", tmp_path / "index.html")
+    build.main()
+    assert "150 classified stocks" in (tmp_path / "index.html").read_text()
+
+
+def test_render_stock_rows_open_charts():
+    stocks = [dict(make("Banks", LEADING, 3.0), symbol="NYSE:BRK.B")] * 10
+    totals, sections = build.summarise(stocks)
+    page = build.render(totals, sections, "December 13, 2026")
+    assert 'data-t="BRK.B" data-f="BRK.B.json"' in page
+    assert build.VELA_URL in page and build.VELA_SRI in page
+    assert 'timeframe:\'D\'' in page                       # daily by default
+    assert 'id="modal"' in page
