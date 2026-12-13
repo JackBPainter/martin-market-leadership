@@ -252,59 +252,65 @@ def page_tickers(sections):
 
 # ---------------- HTML ----------------
 CSS = """
-*{box-sizing:border-box}body{margin:0;background:#fff;color:#1b2a3a;
+:root{--bg:#fff;--fg:#1b2a3a;--muted:#5b6b7c;--line:#e3e8ee;--track:#eef1f4;--panel:#f7f9fb;
+--hover:#e9eef4;--cL:#0f8a6c;--cM:#9a6a08;--cG:#c43a48;color-scheme:light}
+[data-theme=dark]{--bg:#0f1419;--fg:#e6edf3;--muted:#9aa7b4;--line:#2a333d;--track:#222b35;
+--panel:#161d25;--hover:#222c37;--cL:#34c99f;--cM:#e2b75c;--cG:#f27a84;color-scheme:dark}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);
 font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}
 .wrap{max-width:1180px;margin:0 auto;padding:28px 22px 40px}
-.date{color:#5b6b7c;font-size:14px;padding-bottom:18px;border-bottom:1px solid #e3e8ee}
+.date{display:flex;justify-content:space-between;align-items:center;color:var(--muted);font-size:14px;padding-bottom:18px;border-bottom:1px solid var(--line)}
 .hero{display:flex;flex-wrap:wrap;gap:24px;justify-content:space-between;
-padding:28px 0;border-bottom:1px solid #e3e8ee}
-h1{font-size:40px;margin:0}.sub{color:#5b6b7c;font-size:17px;margin-top:6px}
+padding:28px 0;border-bottom:1px solid var(--line)}
+h1{font-size:40px;margin:0}.sub{color:var(--muted);font-size:17px;margin-top:6px}
 .totals{flex:1;min-width:280px;max-width:620px}
 .tnums{display:flex;justify-content:space-between}
 .tnum b{font-size:30px;display:block}.tnum span{font-size:15px}
-.bar{display:flex;height:9px;border-radius:5px;overflow:hidden;margin-top:12px;background:#eef1f4}
+.bar{display:flex;height:9px;border-radius:5px;overflow:hidden;margin-top:12px;background:var(--track)}
 .L{background:#0f9b7a}.M{background:#d9a94b}.G{background:#d9535f}
-.cL{color:#0f8a6c}.cM{color:#9a6a08}.cG{color:#c43a48}
+.cL{color:var(--cL)}.cM{color:var(--cM)}.cG{color:var(--cG)}
 .ihead{display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;
 gap:6px;margin-top:26px}
-h2{font-size:28px;margin:0}.note{color:#5b6b7c;font-size:14px}
+h2{font-size:28px;margin:0}.note{color:var(--muted);font-size:14px}
 h3{font-size:21px;margin:30px 0 0;padding-bottom:8px;border-bottom:2px solid}
 .grid{display:grid;grid-template-columns:repeat(3,1fr);column-gap:44px}
-.card{padding:18px 4px 14px;border-bottom:1px solid #e3e8ee}
+.card{padding:18px 4px 14px;border-bottom:1px solid var(--line)}
 .name{font-weight:700;font-size:17px}
-.meta{display:flex;justify-content:space-between;color:#5b6b7c;font-size:13px;margin-top:4px}
+.meta{display:flex;justify-content:space-between;color:var(--muted);font-size:13px;margin-top:4px}
 .card .bar{height:8px;margin-top:10px}
 .pcts{display:flex;justify-content:space-between;font-size:14px;margin-top:10px}
 .dot{display:inline-block;width:7px;height:7px;border-radius:50%;margin-right:6px;vertical-align:middle}
-.empty{color:#5b6b7c;padding:14px 4px}
+.empty{color:var(--muted);padding:14px 4px}
 details.card>summary{list-style:none;cursor:pointer}
 details.card>summary::-webkit-details-marker{display:none}
 details.card>summary:hover .name{text-decoration:underline}
 .chev{float:right;color:#8a98a8;font-size:13px;transition:transform .15s}
 details[open] .chev{transform:rotate(90deg)}
-details.card[open]{grid-column:1/-1;background:#f7f9fb;padding-left:14px;padding-right:14px}
+details.card[open]{grid-column:1/-1;background:var(--panel);padding-left:14px;padding-right:14px}
 .stocks{display:grid;grid-template-columns:repeat(3,1fr);gap:20px;margin-top:16px}
 .scol h4{margin:0 0 6px;font-size:15px;padding-bottom:4px;border-bottom:2px solid}
 .srow{display:flex;justify-content:space-between;font-size:14px;padding:4px 0;
-border-bottom:1px solid #e3e8ee}.srow b{font-weight:600}
-.srow .none{color:#5b6b7c}
-.srow[data-t]{cursor:pointer}.srow[data-t]:hover,.srow[data-t]:focus{background:#e9eef4;outline:none}
+border-bottom:1px solid var(--line)}.srow b{font-weight:600}
+.srow .none{color:var(--muted)}
+.srow[data-t]{cursor:pointer}.srow[data-t]:hover,.srow[data-t]:focus{background:var(--hover);outline:none}
 .modal{position:fixed;inset:0;background:rgba(15,25,35,.55);display:none;align-items:center;
 justify-content:center;z-index:50;padding:20px}.modal.show{display:flex}
-.mbox{background:#fff;border-radius:10px;width:min(1100px,100%);height:min(680px,100%);
-display:flex;flex-direction:column;overflow:hidden;box-shadow:0 10px 40px rgba(0,0,0,.3)}
+.mbox{background:var(--bg);border-radius:10px;width:min(1100px,100%);height:min(680px,100%);
+border:1px solid var(--line);display:flex;flex-direction:column;overflow:hidden;box-shadow:0 10px 40px rgba(0,0,0,.3)}
 .mhead{display:flex;justify-content:space-between;align-items:center;padding:10px 16px;
-border-bottom:1px solid #e3e8ee}.mhead b{font-size:18px}
-.mclose{border:0;background:none;font-size:26px;line-height:1;cursor:pointer;color:#5b6b7c}
+border-bottom:1px solid var(--line)}.mhead b{font-size:18px}
+.mclose{border:0;background:none;font-size:26px;line-height:1;cursor:pointer;color:var(--muted)}
 #chart{flex:1;position:relative;min-height:0}
 .mstatus{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;
-color:#5b6b7c;font-size:15px;text-align:center;padding:20px}
+color:var(--muted);font-size:15px;text-align:center;padding:20px}
 @media (max-width:600px){.modal{padding:0}.mbox{border-radius:0;height:100%}}
-footer{margin-top:30px;padding-top:14px;border-top:1px solid #e3e8ee;color:#5b6b7c;
+footer{margin-top:30px;padding-top:14px;border-top:1px solid var(--line);color:var(--muted);
 font-size:13px;line-height:1.7;display:flex;justify-content:space-between;gap:16px;flex-wrap:wrap}
 @media (max-width:900px){.grid{grid-template-columns:repeat(2,1fr)}}
 @media (max-width:600px){.grid{grid-template-columns:1fr}.stocks{grid-template-columns:1fr}h1{font-size:30px}
 .tnum b{font-size:24px}.tnum span{font-size:13px}.wrap{padding:20px 16px 30px}}
+.theme{border:1px solid var(--line);background:var(--panel);color:var(--fg);border-radius:16px;
+padding:4px 12px;font-size:13px;cursor:pointer}.theme:hover{background:var(--hover)}
 """
 
 CLS = {LEADING: "L", MEDIOCRE: "M", LAGGING: "G"}
@@ -347,6 +353,13 @@ def card(i):
             f'{stock_lists(i)}</details>')
 
 
+# Runs before the page paints, so there's no white flash in dark mode.
+# A saved choice wins; otherwise follow the device's setting.
+THEME_BOOT = ("(function(){var t;try{t=localStorage.getItem('theme');}catch(e){}"
+              "if(t!=='dark'&&t!=='light')t=window.matchMedia&&"
+              "matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light';"
+              "document.documentElement.dataset.theme=t;})();")
+
 MODAL = """<div class="modal" id="modal" aria-hidden="true"><div class="mbox" role="dialog" aria-modal="true">
 <div class="mhead"><b id="mtitle"></b><span class="note">Daily</span>
 <button class="mclose" id="mclose" aria-label="Close chart">&times;</button></div>
@@ -357,6 +370,15 @@ JS = """
 var modal=document.getElementById('modal'),box=document.getElementById('chart'),
     status=document.getElementById('mstatus'),title=document.getElementById('mtitle'),
     chart=null,loading=null,token=0;
+function dark(){return document.documentElement.dataset.theme==='dark';}
+var btn=document.getElementById('theme');
+function showTheme(){btn.textContent=dark()?'\\u2600\\ufe0f Light':'\\ud83c\\udf19 Dark';
+  btn.setAttribute('aria-label',dark()?'Switch to light mode':'Switch to dark mode');}
+showTheme();
+btn.addEventListener('click',function(){
+  var next=dark()?'light':'dark';document.documentElement.dataset.theme=next;
+  try{localStorage.setItem('theme',next);}catch(e){}
+  showTheme();if(chart){try{chart.setTheme(next);}catch(e){}}});
 function say(t){status.textContent=t;status.style.display=t?'flex':'none';}
 function loadVela(){
   if(window.Vela&&window.Vela.Vela)return Promise.resolve(window.Vela);
@@ -378,7 +400,7 @@ function open(t,f){
     if(my!==token)return;
     var data=res[1].map(function(b){return{time:b[0],open:b[1],high:b[2],low:b[3],close:b[4],volume:b[5]};});
     if(!data.length)throw new Error('No chart data for '+t+' today.');
-    say('');chart=new res[0].Vela(box,{data:data,timeframe:'D',theme:'light'});
+    say('');chart=new res[0].Vela(box,{data:data,timeframe:'D',theme:dark()?'dark':'light'});
     CHART_MAS.forEach(function(ma){
       chart.addNativeIndicator(ma.type,{inputs:{length:ma.length,color:ma.color}});});})
   .catch(function(e){if(my===token)say(e.message);});}
@@ -409,9 +431,10 @@ def render(totals, sections, date_text):
     return f"""<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Market leadership · {date_text}</title><style>{CSS}</style></head>
+<title>Market leadership · {date_text}</title>
+<script>{THEME_BOOT}</script><style>{CSS}</style></head>
 <body><div class="wrap">
-<div class="date">{date_text}</div>
+<div class="date"><span>{date_text}</span><button class="theme" id="theme" type="button"></button></div>
 <div class="hero"><div><h1>Market leadership</h1>
 <div class="sub">{total} classified stocks</div></div>
 <div class="totals"><div class="tnums">{tnums}</div>{bar(pct)}</div></div>
