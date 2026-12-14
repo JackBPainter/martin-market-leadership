@@ -44,11 +44,9 @@ def page_date(page_html):
     return m.group(1).strip() if m else ""
 
 
-def message_text(date_text, site_url=None):
-    text = f"📈 **Market leadership · {date_text}**" if date_text else "📈 **Market leadership**"
-    if site_url:
-        text += f"\nFull page: <{site_url}>"   # <...> stops Discord adding a big link preview
-    return text
+def message_text(date_text):
+    # No links on purpose: the page address would show whose GitHub it is.
+    return f"📈 **Market leadership · {date_text}**" if date_text else "📈 **Market leadership**"
 
 
 # Finds the Top leaders list (and its heading) and says where it is on the page.
@@ -135,7 +133,7 @@ def main():
         print(f"{PAGE} is missing - run build.py first.")
         return 1
     files = take_screenshots(executable_path=os.environ.get("CHROMIUM_PATH") or None)
-    text = message_text(page_date(PAGE.read_text(encoding="utf-8")), os.environ.get("SITE_URL"))
+    text = message_text(page_date(PAGE.read_text(encoding="utf-8")))
     if not send(url, text, files):
         return 1
     print(f"Posted {len(files)} screenshot(s) to Discord.")
