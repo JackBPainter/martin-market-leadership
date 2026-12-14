@@ -22,6 +22,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+          cache: pip                      # keep downloaded packages between runs
+          cache-dependency-path: requirements*.txt
       - run: pip install -r requirements.txt
       - name: Run tests (stops here if anything is broken)
         run: python -m pytest -q
@@ -62,11 +64,27 @@ jobs:
         if: env.DISCORD_WEBHOOK_URL != ''
         with:
           python-version: "3.12"
+          cache: pip                      # keep downloaded packages between runs
+          cache-dependency-path: requirements*.txt
+      # Keep the screenshot browser between runs instead of downloading it every time.
+      # The key changes when the Playwright version changes, so a new browser is fetched then.
+      - name: Reuse the screenshot browser from earlier runs
+        if: env.DISCORD_WEBHOOK_URL != ''
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('requirements-discord.txt') }}
       - name: Install the screenshot browser
         if: env.DISCORD_WEBHOOK_URL != ''
         run: |
           pip install -r requirements.txt -r requirements-discord.txt
-          python -m playwright install --with-deps chromium
+          # Only the small headless browser (screenshots don't need the full one).
+          # Does nothing when it came back from the cache.
+          python -m playwright install --only-shell chromium
+          # GitHub's machines usually already have the system libraries the browser
+          # needs. Only install them (slow) if the browser can't start without them.
+          python -c "from playwright.sync_api import sync_playwright as s; p = s().start(); p.chromium.launch().close(); p.stop()" \
+            || python -m playwright install-deps chromium
       - name: Get the page that was just published
         if: env.DISCORD_WEBHOOK_URL != ''
         uses: actions/download-artifact@v4
