@@ -474,7 +474,7 @@ def test_render_top_leaders_are_clickable_and_show_industry():
     totals, sections = build.summarise(stocks)
     page = build.render(totals, sections, "December 13, 2026", leaders=stocks[:1])
     assert "Top leaders · 1" in page
-    assert '<span class="ind">R&amp;D Labs</span>' in page
+    assert '<div class="lgroup"><h4>R&amp;D Labs · 1</h4>' in page      # industry heading, escaped
     # at the bottom: after every industry group, just before the footer
     assert page.index("Lagging ·") < page.index("Top leaders") < page.index("<footer>")
     no_leaders = build.render(totals, sections, "December 13, 2026")
@@ -492,7 +492,7 @@ def test_main_writes_charts_for_top_leaders_too(tmp_path, monkeypatch):
     monkeypatch.setattr(build, "OUTPUT", tmp_path / "index.html")
     build.main()
     page = (tmp_path / "index.html").read_text()
-    assert '<b>SOLO</b><span class="ind">Tiny</span>' in page
+    assert '<h4>Tiny · 1</h4><div class="srow"' in page and "<b>SOLO</b>" in page
     assert (tmp_path / "charts" / "SOLO.json").exists()
 
 
@@ -511,7 +511,7 @@ def test_render_has_search_box_with_every_ticker():
 # ---------- Export button for Top leaders (TradingView watchlist) ----------
 def test_leaders_watchlist_is_tradingview_format_best_first():
     leaders = [{"symbol": "NASDAQ:NVDA"}, {"symbol": "NYSE:BRK.B"}, {"symbol": "AMEX:SPY"}, {}]
-    assert build.leaders_watchlist(leaders) == "NASDAQ:NVDA,NYSE:BRK.B,AMEX:SPY\n"
+    assert build.leaders_watchlist(leaders) == "NASDAQ:NVDA,NYSE:BRK.B,AMEX:SPY\n"   # one group keeps its order
     assert build.leaders_watchlist([]) == "\n"
 
 
@@ -677,3 +677,41 @@ def test_page_javascript_parses_and_its_ema_matches_python(tmp_path):
 def test_every_theme_says_how_to_colour_volume(key):
     v = build.CHART_THEMES[key]["volume"]
     assert v is None or (COLOR.match(v["up"]) and COLOR.match(v["down"]) and v["up"] != v["down"])
+
+
+
+# ---------- Top 50, grouped by industry ----------
+def test_top_leaders_is_50():
+    assert build.TOP_LEADERS == 50
+    stocks = [dict(make("Semis", LEADING, p), symbol=f"NYSE:L{p}", last_close=999) for p in range(80)]
+    build.summarise(stocks)
+    top = build.top_leaders(stocks)
+    assert len(top) == 50 and top[0]["symbol"] == "NYSE:L79" and top[-1]["symbol"] == "NYSE:L30"
+
+
+def test_leaders_grouped_by_industry_a_to_z_best_first_inside():
+    leaders = [{"symbol": "A:SEMI1", "industry": "Semiconductors"},
+               {"symbol": "A:bank1", "industry": "banks"},           # lower-case still sorts as B
+               {"symbol": "A:SEMI2", "industry": "Semiconductors"},
+               {"symbol": "A:AIR1", "industry": "Airlines"},
+               {"symbol": "A:BANK2", "industry": "banks"},
+               {"symbol": "A:X", "industry": None}]                   # no industry -> "Other"
+    groups = build.leaders_by_industry(leaders)
+    assert [g for g, _ in groups] == ["Airlines", "banks", "Other", "Semiconductors"]
+    assert [s["symbol"] for s in dict(groups)["Semiconductors"]] == ["A:SEMI1", "A:SEMI2"]
+    assert [s["symbol"] for s in dict(groups)["banks"]] == ["A:bank1", "A:BANK2"]
+    # the TradingView export follows the page order
+    assert build.leaders_watchlist(leaders) == "A:AIR1,A:bank1,A:BANK2,A:X,A:SEMI1,A:SEMI2\n"
+
+
+def test_render_shows_industry_groups_in_order():
+    stocks = [dict(make("Semis", LEADING, 9.0), symbol="NYSE:S1", last_close=999),
+              dict(make("Airlines", LEADING, 5.0), symbol="NYSE:A1", last_close=999),
+              dict(make("Semis", LEADING, 3.0), symbol="NYSE:S2", last_close=999)]
+    totals, sections = build.summarise(stocks * 4)
+    page = build.render(totals, sections, "December 15, 2026", leaders=stocks)
+    block = page[page.index('<div class="leaders">'):page.index("<footer>")]
+    assert block.index("<h4>Airlines · 1</h4>") < block.index("<h4>Semis · 2</h4>")
+    assert block.index("<b>S1</b>") < block.index("<b>S2</b>")          # best 1M first inside
+    assert "grouped by industry A–Z" in page
+    assert "The 50 leading stocks" in page

@@ -151,12 +151,14 @@ def fake_page(path, leaders_on_top=False):
         return {"name": name, "n": 12, "median_1m": 1.5, "pct": pct,
                 "stocks": {LEADING: [], MEDIOCRE: [], LAGGING: []}}
     sections = {k: [item(f"{k} industry {n}", k) for n in range(9)] for k in (LEADING, MEDIOCRE, LAGGING)}
-    leaders = [{"symbol": f"NYSE:T{n}", "industry": "Test Industry", "Perf.1M": 50 - n} for n in range(20)]
+    leaders = [{"symbol": f"NYSE:T{n}", "industry": f"Test Industry {n % 10}", "Perf.1M": 50 - n}
+               for n in range(build.TOP_LEADERS)]        # a full list, spread over 10 industries
     page = build.render({LEADING: 500, MEDIOCRE: 300, LAGGING: 700}, sections,
                         "December 13, 2026", leaders)
     if leaders_on_top:
         start = page.index('<div class="ihead"><h2>Top leaders')
-        end = page.index("</div>", page.rindex('class="srow"', 0, page.index("<footer>"))) + len("</div></div>")
+        # last row's </div>, then its industry group's </div>, then the list's </div>
+        end = page.index("</div>", page.rindex('class="srow"', 0, page.index("<footer>"))) + len("</div></div></div>")
         block = page[start:end]
         page = page[:start] + page[end:]
         page = page.replace('<div class="ihead"><h2>Industries', block + '<div class="ihead"><h2>Industries')
@@ -190,7 +192,8 @@ def test_leaders_get_their_own_picture_when_they_are_at_the_bottom(tmp_path):
     files = dp.take_screenshots(page, tmp_path / "shots", executable_path=exe)
     assert [f.name for f in files] == [dp.TOP_NAME, dp.LEADERS_NAME]
     w, h = png_size(files[1])
-    assert w == dp.WIDTH * 2 and 200 < h < 900           # just the list, not the whole page
+    # just the list (50 stocks in 4 columns, ~1000px at 2x), not the whole page (several times taller)
+    assert w == dp.WIDTH * 2 and 200 < h < 1400
 
 
 def test_main_end_to_end_with_fake_discord(tmp_path, monkeypatch, posts, capsys):
