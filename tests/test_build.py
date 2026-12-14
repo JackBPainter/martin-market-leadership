@@ -138,7 +138,7 @@ def test_parse_drops_missing_values_and_thin_volume():
 # ---------- summarise ----------
 def make(ind, cls, perf=0.0):
     f, m, s = {LEADING: (110, 105, 100), LAGGING: (90, 95, 100), MEDIOCRE: (104, 105, 100)}[cls]
-    return {"symbol": "X", "close": f, "EMA_FAST": f, "EMA_MID": m, "EMA_SLOW": s,
+    return {"symbol": "X", "close": f + 1, "EMA_FAST": f, "EMA_MID": m, "EMA_SLOW": s,
             "Perf.1M": perf, "industry": ind}
 
 
@@ -339,7 +339,7 @@ def test_page_has_dark_mode_toggle_and_colours():
     assert "localStorage" in page                            # remembers the choice
     # the theme is set in <head>, before the page paints (no white flash)
     assert page.index(build.THEME_BOOT) < page.index("<body>")
-    assert "theme:dark()?'dark':'light'" in page             # charts match the page
+    assert "theme:sp.chart||(dark()?'dark':'light')" in page   # charts match the page (Match page theme)
     assert "chart.setTheme(next)" in page                    # an open chart switches too
 
 
@@ -475,7 +475,8 @@ def test_render_top_leaders_are_clickable_and_show_industry():
     page = build.render(totals, sections, "December 13, 2026", leaders=stocks[:1])
     assert "Top leaders · 1" in page
     assert '<span class="ind">R&amp;D Labs</span>' in page
-    assert page.index("Top leaders") < page.index("Industries ·")
+    # at the bottom: after every industry group, just before the footer
+    assert page.index("Lagging ·") < page.index("Top leaders") < page.index("<footer>")
     no_leaders = build.render(totals, sections, "December 13, 2026")
     assert "Top leaders" not in no_leaders
 
@@ -505,3 +506,174 @@ def test_render_has_search_box_with_every_ticker():
     assert '<option value="BRK.B">' in page and '<option value="JPM">' in page
     assert page.count('<option value="JPM">') == 1                   # no duplicates
     assert "is not on today\\u2019s page" in page
+
+
+# ---------- Export button for Top leaders (TradingView watchlist) ----------
+def test_leaders_watchlist_is_tradingview_format_best_first():
+    leaders = [{"symbol": "NASDAQ:NVDA"}, {"symbol": "NYSE:BRK.B"}, {"symbol": "AMEX:SPY"}, {}]
+    assert build.leaders_watchlist(leaders) == "NASDAQ:NVDA,NYSE:BRK.B,AMEX:SPY\n"
+    assert build.leaders_watchlist([]) == "\n"
+
+
+def test_render_has_export_button_hidden_in_screenshots():
+    stocks = [dict(make("Banks", LEADING, 4.0), symbol="NYSE:ABC")] * 10
+    totals, sections = build.summarise(stocks)
+    page = build.render(totals, sections, "December 14, 2026", leaders=stocks[:1], file_date="2026-12-14")
+    assert 'href="top-leaders.txt" download="top-leaders-2026-12-14.txt"' in page
+    assert "Export to TradingView" in page
+    # it sits inside a .tools element, which the Discord screenshot hides
+    i = page.index('class="export"')
+    assert page.rfind('<span class="tools">', 0, i) > page.index("Top leaders")
+    # the list still follows its heading directly (the screenshot code relies on it)
+    assert '</div><div class="leaders">' in page
+    assert 'class="export"' not in build.render(totals, sections, "December 14, 2026")  # no list, no button
+
+
+def test_main_writes_the_watchlist_file(tmp_path, monkeypatch):
+    rows = [{"s": f"NASDAQ:T{i}", "d": [f"T{i}", 100, float(i), "Semis", 5e9, 1_000_000]} for i in range(150)]
+    class Resp:
+        def raise_for_status(self): pass
+        def json(self): return {"data": rows}
+    monkeypatch.setattr(build.requests, "post", lambda *a, **k: Resp())
+    monkeypatch.setattr(build.yf, "download", lambda tickers, **k: trend_frame(tickers, lambda t: "up"))
+    monkeypatch.setattr(build, "OUTPUT", tmp_path / "index.html")
+    build.main()
+    syms = (tmp_path / "top-leaders.txt").read_text().strip().split(",")
+    assert len(syms) == build.TOP_LEADERS
+    assert syms[:2] == ["NASDAQ:T149", "NASDAQ:T148"]     # best 1M first, with exchange
+
+
+# ---------- Top leaders must be above all of Martin's EMAs ----------
+def lead(sym, perf, price):
+    """A Leading stock (9 EMA 110 > 21 EMA 105 > 50 EMA 100) at a given price."""
+    return dict(make("Semis", LEADING, perf), symbol=sym, last_close=price)
+
+
+def test_top_leaders_only_keeps_stocks_above_all_three_emas():
+    stocks = [lead("NYSE:ABOVE", 5, 111),       # above 9, 21 and 50: kept
+              lead("NYSE:ON9", 9, 110),         # sitting on the 9 EMA: not above it
+              lead("NYSE:UNDER9", 8, 107),      # under the 9, above 21 and 50
+              lead("NYSE:UNDER21", 7, 102),     # under 9 and 21
+              lead("NYSE:UNDER50", 6, 95)]      # under all three
+    build.summarise(stocks)
+    assert [s["symbol"] for s in build.top_leaders(stocks)] == ["NYSE:ABOVE"]
+
+
+def test_top_leaders_can_be_fewer_than_20_on_a_weak_day():
+    stocks = ([lead(f"NYSE:A{i}", i, 120) for i in range(5)] +
+              [lead(f"NYSE:B{i}", 50 + i, 104) for i in range(30)])     # strong 1M but under the 9 EMA
+    build.summarise(stocks)
+    top = build.top_leaders(stocks)
+    assert len(top) == 5 and all(s["symbol"].startswith("NYSE:A") for s in top)
+    totals, sections = build.summarise(stocks)
+    page = build.render(totals, sections, "December 14, 2026", leaders=top)
+    assert "Top leaders · 5" in page
+    assert "above the 9, 21 and 50 EMA" in page
+
+
+def test_add_emas_remembers_the_latest_yahoo_close():
+    up = [[0, 0, 0, 0, 50 + i, 0] for i in range(100)]
+    s = build.add_emas([{"symbol": "NYSE:UP"}], {"UP": up})[0]
+    assert s["last_close"] == 149
+    assert build.above_all_emas(s)                      # a steady climb sits above all three
+    down = [[0, 0, 0, 0, 200 - i, 0] for i in range(100)]
+    assert not build.above_all_emas(build.add_emas([{"symbol": "NYSE:DN"}], {"DN": down})[0])
+
+
+# ---------- chart themes ----------
+import re as _re
+import shutil
+import subprocess
+
+COLOR = _re.compile(r"^(#[0-9a-fA-F]{6}|rgba\(\d{1,3},\d{1,3},\d{1,3},(0(\.\d+)?|1)\))$")
+
+
+def luminance(hex_color):
+    rgb = [int(hex_color[i:i + 2], 16) / 255 for i in (1, 3, 5)]
+    lin = [c / 12.92 if c <= 0.03928 else ((c + 0.055) / 1.055) ** 2.4 for c in rgb]
+    return 0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2]
+
+
+def contrast(a, b):
+    la, lb = sorted((luminance(a), luminance(b)), reverse=True)
+    return (la + 0.05) / (lb + 0.05)
+
+
+def test_theme_list_has_page_default_and_the_tradingview_looks():
+    assert build.DEFAULT_CHART_THEME == "page"
+    assert build.CHART_THEMES["page"]["chart"] is None          # follows light / dark mode
+    for key in ("cream", "grey", "mono", "bw"):
+        assert key in build.CHART_THEMES
+    assert build.CHART_THEMES["cream"]["chart"]["background"] == "#fff9c4"   # pale yellow
+    assert build.CHART_THEMES["grey"]["chart"]["background"] == "#b2b2b2"    # mid grey
+
+
+@pytest.mark.parametrize("key", list(build.CHART_THEMES))
+def test_every_theme_is_complete_and_readable(key):
+    t = build.CHART_THEMES[key]
+    assert t["label"]
+    assert len(t["emas"]) == 3 and all(COLOR.match(c) for c in t["emas"])   # 9 / 21 / 50
+    if t["chart"] is not None:
+        # Vela needs all seven fields of a theme object
+        assert set(t["chart"]) == {"background", "textColor", "gridColor", "borderColor",
+                                   "upColor", "downColor", "fontFamily"}
+        for k, v in t["chart"].items():
+            if k != "fontFamily":
+                assert COLOR.match(v), (k, v)
+        assert contrast(t["chart"]["textColor"], t["chart"]["background"]) >= 4.5  # axis labels readable
+        # up and down candles must look different from each other and from the background
+        assert t["chart"]["upColor"] != t["chart"]["downColor"]
+    for part in ("ribbon",):
+        if t[part]:
+            assert COLOR.match(t[part]["up"]) and COLOR.match(t[part]["down"])
+    if t["ema200"]:
+        assert COLOR.match(t["ema200"]["color"]) and 1 <= t["ema200"]["width"] <= 6
+    if t["candles"]:
+        assert all(COLOR.match(v) for k, v in t["candles"].items() if k.endswith("Color"))
+
+
+def test_tradingview_looks_have_white_and_black_candles_ribbon_and_thick_200():
+    for key in ("cream", "grey"):
+        t = build.CHART_THEMES[key]
+        assert (t["chart"]["upColor"], t["chart"]["downColor"]) == ("#ffffff", "#000000")
+        assert t["candles"]["borderUpColor"] == "#000000"     # white candles get a black outline
+        assert t["ribbon"] and t["ema200"]["color"] == "#000000" and t["ema200"]["width"] >= 3
+
+
+def test_page_has_theme_menu_and_theme_code():
+    totals, sections = build.summarise([make("Banks", LEADING)] * 10)
+    page = build.render(totals, sections, "December 14, 2026")
+    assert 'id="ctheme"' in page and 'aria-label="Chart theme"' in page
+    assert '"cream": {"label": "Cream (TradingView style)"' in page
+    assert "registerRendererLayer" in page and "localStorage.setItem(KEY" in page
+    assert "renderer.applyConfig({candles:sp.candles})" in page
+
+
+def test_charts_have_enough_history_for_the_200_ema():
+    assert build.CHART_PERIOD == "2y"          # ~500 trading days, so the 200 EMA spans the view
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs Node.js to run the page's JavaScript")
+def test_page_javascript_parses_and_its_ema_matches_python(tmp_path):
+    totals, sections = build.summarise([make("Banks", LEADING)] * 10)
+    page = build.render(totals, sections, "December 14, 2026")
+    js = "\n;\n".join(_re.findall(r"<script>(.*?)</script>", page, _re.S))
+    script = tmp_path / "page.js"
+    script.write_text(js)
+    assert subprocess.run(["node", "--check", str(script)], capture_output=True).returncode == 0
+    vals = [100 + ((i * 37) % 23) - i * 0.1 for i in range(300)]
+    check = tmp_path / "ema.js"
+    check.write_text(build.THEME_JS.replace("var TH=", "var CHART_THEMES={},DEFAULT_CHART_THEME='page',"
+                                            "CHART_MAS=[];var localStorage={getItem(){}};var TH=")
+                     + f"\nconst s=TH.emaSeries({vals},21);console.log(JSON.stringify([s[19],s[20],s[299]]));")
+    out = subprocess.run(["node", str(check)], capture_output=True, text=True, check=True).stdout
+    before, first, last = json.loads(out)
+    assert before is None
+    assert abs(first - build.ema(vals[:21], 21)) < 1e-9
+    assert abs(last - build.ema(vals, 21)) < 1e-9
+
+
+@pytest.mark.parametrize("key", list(build.CHART_THEMES))
+def test_every_theme_says_how_to_colour_volume(key):
+    v = build.CHART_THEMES[key]["volume"]
+    assert v is None or (COLOR.match(v["up"]) and COLOR.match(v["down"]) and v["up"] != v["down"])

@@ -27,9 +27,10 @@ MIN_STOCKS_PER_INDUSTRY = 10        # smaller industries are hidden
 TOP_LEADERS = 20                    # how many stocks the "Top leaders" list shows
 OUTPUT = Path("site/index.html")
 CHART_DIR = "charts"                # daily price files go in site/charts/
-CHART_PERIOD = "1y"                 # how much daily history each chart shows
+CHART_PERIOD = "2y"                 # daily history per chart (2 years, so the 200 EMA is drawn across the view)
 CHART_BATCH = 100                   # tickers per yFinance download
 STATE_FILE = "state.json"           # today's industry labels, read back tomorrow
+LEADERS_FILE = "top-leaders.txt"    # Top leaders as a TradingView watchlist, for the Export button
 EMA_FAST, EMA_MID, EMA_SLOW = 9, 21, 50   # Martin Luk's three EMAs
 # ---------------------------------------------
 
@@ -47,6 +48,82 @@ CHART_MAS = [
     {"type": "ema", "length": EMA_MID, "color": "#f57c00"},    # orange
     {"type": "ema", "length": EMA_SLOW, "color": "#8e24aa"},   # purple
 ]
+
+# Chart themes, picked from the menu in the chart window (remembered per browser).
+# "page" follows the page's light / dark mode, exactly as before.
+# Every other theme sets the chart's own colours:
+#   chart   - background, text, grid, border, up and down candle colours
+#   candles - outline and wick colours (e.g. white candles with black outlines)
+#   emas    - colours of the 9 / 21 / 50 EMA lines, in that order
+#   ribbon  - fill between the 9 and 21 EMA: "up" when the 9 is above the 21, "down" below
+#   ema200  - a thick 200 EMA line ({"color", "width"}), or None for none
+#   volume  - volume bar colours ({"up", "down"}), or None for the chart's own
+_FONT = "-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif"
+CHART_THEMES = {
+    "page": {"label": "Match page (light / dark)", "chart": None, "candles": None,
+             "emas": [m["color"] for m in CHART_MAS], "ribbon": None, "ema200": None,
+             "volume": None},
+    "cream": {
+        "label": "Cream (TradingView style)",
+        "chart": {"background": "#fff9c4", "textColor": "#131722", "gridColor": "#fff9c4",
+                  "borderColor": "#b8b07a", "upColor": "#ffffff", "downColor": "#000000",
+                  "fontFamily": _FONT},
+        "candles": {"borderVisible": True, "borderUpColor": "#000000", "borderDownColor": "#000000",
+                    "wickUpColor": "#000000", "wickDownColor": "#000000"},
+        "emas": ["#f23645", "#2196a6", "#f06292"],
+        "ribbon": {"up": "rgba(102,187,106,0.30)", "down": "rgba(255,152,92,0.35)"},
+        "ema200": {"color": "#000000", "width": 3},
+        "volume": {"up": "#3b3b3b", "down": "#a8a27a"},
+    },
+    "grey": {
+        "label": "Grey (TradingView style)",
+        "chart": {"background": "#b2b2b2", "textColor": "#131722", "gridColor": "#b2b2b2",
+                  "borderColor": "#8c8c8c", "upColor": "#ffffff", "downColor": "#000000",
+                  "fontFamily": _FONT},
+        "candles": {"borderVisible": True, "borderUpColor": "#000000", "borderDownColor": "#000000",
+                    "wickUpColor": "#000000", "wickDownColor": "#000000"},
+        "emas": ["#e53935", "#1e8c9c", "#e57393"],
+        "ribbon": {"up": "rgba(0,137,123,0.28)", "down": "rgba(198,90,90,0.30)"},
+        "ema200": {"color": "#000000", "width": 3},
+        "volume": {"up": "#1f1f1f", "down": "#e8e8e8"},
+    },
+    "mono": {
+        "label": "Monochrome (greys)",
+        "chart": {"background": "#ffffff", "textColor": "#212121", "gridColor": "#eeeeee",
+                  "borderColor": "#bdbdbd", "upColor": "#ffffff", "downColor": "#424242",
+                  "fontFamily": _FONT},
+        "candles": {"borderVisible": True, "borderUpColor": "#212121", "borderDownColor": "#212121",
+                    "wickUpColor": "#212121", "wickDownColor": "#212121"},
+        "emas": ["#9e9e9e", "#616161", "#212121"],
+        "ribbon": {"up": "rgba(0,0,0,0.06)", "down": "rgba(0,0,0,0.16)"},
+        "ema200": {"color": "#000000", "width": 3},
+        "volume": {"up": "#757575", "down": "#c4c4c4"},
+    },
+    "bw": {
+        "label": "Black & white",
+        "chart": {"background": "#000000", "textColor": "#ffffff", "gridColor": "#1a1a1a",
+                  "borderColor": "#444444", "upColor": "#000000", "downColor": "#ffffff",
+                  "fontFamily": _FONT},
+        "candles": {"borderVisible": True, "borderUpColor": "#ffffff", "borderDownColor": "#ffffff",
+                    "wickUpColor": "#ffffff", "wickDownColor": "#ffffff"},
+        "emas": ["#9e9e9e", "#e0e0e0", "#ffffff"],
+        "ribbon": {"up": "rgba(255,255,255,0.08)", "down": "rgba(255,255,255,0.18)"},
+        "ema200": {"color": "#ffffff", "width": 3},
+        "volume": {"up": "#d0d0d0", "down": "#5a5a5a"},
+    },
+    "midnight": {
+        "label": "Midnight blue",
+        "chart": {"background": "#0b1426", "textColor": "#d1d9e6", "gridColor": "#16233b",
+                  "borderColor": "#2a3a57", "upColor": "#26a69a", "downColor": "#ef5350",
+                  "fontFamily": _FONT},
+        "candles": None,
+        "emas": ["#4fc3f7", "#ffb74d", "#ba68c8"],
+        "ribbon": {"up": "rgba(38,166,154,0.18)", "down": "rgba(239,83,80,0.18)"},
+        "ema200": {"color": "#eceff1", "width": 3},
+        "volume": None,
+    },
+}
+DEFAULT_CHART_THEME = "page"
 
 LEADING, MEDIOCRE, LAGGING = "Leading", "Mediocre", "Lagging"
 ORDER = [LEADING, MEDIOCRE, LAGGING]
@@ -122,6 +199,7 @@ def add_emas(stocks, charts):
         if None in values:
             continue
         s["EMA_FAST"], s["EMA_MID"], s["EMA_SLOW"] = values
+        s["last_close"] = closes[-1]          # the same close the EMAs end on
         ranked.append(s)
     return ranked
 
@@ -176,10 +254,20 @@ def summarise(stocks):
     return totals, sections
 
 
+def above_all_emas(s):
+    """True when the latest close is above the 9, 21 and 50 EMA."""
+    price = s.get("last_close", s.get("close"))
+    if price is None:
+        return False
+    return all(price > s[k] for k in ("EMA_FAST", "EMA_MID", "EMA_SLOW"))
+
+
 def top_leaders(stocks, n=TOP_LEADERS):
     """The best leading stocks across every industry, best one-month return
-    first. Call after summarise(), which gives each stock its class."""
-    leaders = [s for s in stocks if s.get("class") == LEADING]
+    first. Only stocks whose price is above all three of Martin's EMAs
+    (9 / 21 / 50) make the list, so it can hold fewer than n on a weak day.
+    Call after summarise(), which gives each stock its class."""
+    leaders = [s for s in stocks if s.get("class") == LEADING and above_all_emas(s)]
     return sorted(leaders, key=perf_sort_key)[:n]
 
 
@@ -365,6 +453,9 @@ justify-content:center;z-index:50;padding:20px}.modal.show{display:flex}
 border:1px solid var(--line);display:flex;flex-direction:column;overflow:hidden;box-shadow:0 10px 40px rgba(0,0,0,.3)}
 .mhead{display:flex;justify-content:space-between;align-items:center;padding:10px 16px;
 border-bottom:1px solid var(--line)}.mhead b{font-size:18px}
+.mopts{display:flex;align-items:center;gap:10px}
+.ctheme{border:1px solid var(--line);background:var(--panel);color:var(--fg);border-radius:8px;
+padding:3px 6px;font-size:13px;max-width:190px}
 .mclose{border:0;background:none;font-size:26px;line-height:1;cursor:pointer;color:var(--muted)}
 #chart{flex:1;position:relative;min-height:0}
 .mstatus{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;
@@ -391,6 +482,9 @@ overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 @media (max-width:900px){.leaders{grid-template-columns:repeat(2,1fr)}}
 @media (max-width:600px){.leaders{grid-template-columns:1fr}.date{flex-wrap:wrap;gap:8px}
 .search input{width:120px}}
+.lnote{display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+.export{border:1px solid var(--line);background:var(--panel);color:var(--fg);border-radius:16px;
+padding:4px 12px;font-size:13px;text-decoration:none;white-space:nowrap}.export:hover{background:var(--hover)}
 .theme{border:1px solid var(--line);background:var(--panel);color:var(--fg);border-radius:16px;
 padding:4px 12px;font-size:13px;cursor:pointer}.theme:hover{background:var(--hover)}
 """
@@ -444,12 +538,24 @@ def leader_row(s):
             f'<span>{p_txt}</span></div>')
 
 
-def leaders_section(leaders):
+def leaders_watchlist(leaders):
+    """The Top leaders as a TradingView watchlist file: EXCHANGE:TICKER,
+    comma separated, best first. Import it with TradingView's "Import list"."""
+    return ",".join(s["symbol"] for s in leaders if s.get("symbol")) + "\n"
+
+
+def leaders_section(leaders, file_date=""):
     if not leaders:
         return ""
     rows = "".join(leader_row(s) for s in leaders)
+    name = f"top-leaders-{file_date}.txt" if file_date else LEADERS_FILE
+    # .tools is hidden in the Discord screenshot, so the button stays out of the picture
+    export = (f'<span class="tools"><a class="export" href="{LEADERS_FILE}" '
+              f'download="{html.escape(name)}" title="Download as a TradingView watchlist (use Import list in TradingView)">'
+              f'⬇ Export to TradingView</a></span>')
     return (f'<div class="ihead"><h2>Top leaders · {len(leaders)}</h2>'
-            f'<span class="note">Leading stocks from every industry · best one-month return first</span></div>'
+            f'<span class="lnote"><span class="note">Leading stocks above the 9, 21 and 50 EMA · best one-month return first</span>'
+            f'{export}</span></div>'
             f'<div class="leaders">{rows}</div>')
 
 
@@ -489,9 +595,63 @@ THEME_BOOT = ("(function(){var t;try{t=localStorage.getItem('theme');}catch(e){}
               "document.documentElement.dataset.theme=t;})();")
 
 MODAL = """<div class="modal" id="modal" aria-hidden="true"><div class="mbox" role="dialog" aria-modal="true">
-<div class="mhead"><b id="mtitle"></b><span class="note">Daily</span>
+<div class="mhead"><b id="mtitle"></b><span class="mopts"><label class="note" for="ctheme">Theme</label>
+<select id="ctheme" class="ctheme" aria-label="Chart theme"></select><span class="note">Daily</span></span>
 <button class="mclose" id="mclose" aria-label="Close chart">&times;</button></div>
 <div id="chart"><div class="mstatus" id="mstatus"></div></div></div></div>"""
+
+# Chart themes: the menu, remembering the choice, and the two drawings the chart
+# library has no setting for (the 9/21 EMA ribbon and a thick 200 EMA).
+THEME_JS = r"""
+var TH=(function(){
+var KEY='chartTheme',cur=null,layers=false;
+function id(){var t;try{t=localStorage.getItem(KEY);}catch(e){}
+  return Object.prototype.hasOwnProperty.call(CHART_THEMES,t)?t:DEFAULT_CHART_THEME;}
+function fill(sel,changed){
+  Object.keys(CHART_THEMES).forEach(function(k){var o=document.createElement('option');
+    o.value=k;o.textContent=CHART_THEMES[k].label;sel.appendChild(o);});
+  sel.value=id();
+  sel.addEventListener('change',function(){try{localStorage.setItem(KEY,sel.value);}catch(e){}changed();});}
+// Same EMA as build.py: seeded with a simple average, then smoothed.
+function emaSeries(c,n){var out=new Array(c.length).fill(null);if(c.length<n)return out;
+  var a=2/(n+1),e=0,i;for(i=0;i<n;i++)e+=c[i];e/=n;out[n-1]=e;
+  for(i=n;i<c.length;i++){e=a*c[i]+(1-a)*e;out[i]=e;}return out;}
+var memo={key:'',fast:null,mid:null,slow:null};
+function series(bars){var last=bars[bars.length-1],key=bars.length+':'+last.time+':'+last.close;
+  if(memo.key!==key){var c=bars.map(function(b){return b.close;});
+    memo={key:key,fast:emaSeries(c,CHART_MAS[0].length),mid:emaSeries(c,CHART_MAS[1].length),slow:emaSeries(c,200)};}
+  return memo;}
+function frame(a,cv){var ctx=cv.getContext('2d');ctx.restore();ctx.save();ctx.setTransform(1,0,0,1,0,0);ctx.clearRect(0,0,cv.width,cv.height);
+  if(!cur||!a.bars||!a.bars.length||!a.coords)return null;
+  // k: canvas pixels per CSS pixel. The canvas can be wider than the plot (it runs under the
+  // price axis), so clip to the plot and never stretch by the width ratio.
+  var k=a.coords.dpr||window.devicePixelRatio||1,r=a.coords.visibleLogicalRange(),n=a.bars.length,
+      b=a.bounds||{top:0,height:cv.height/k};
+  ctx.beginPath();ctx.rect(0,b.top*k,a.coords.width*k,b.height*k);ctx.clip();
+  return{ctx:ctx,k:k,from:Math.max(0,Math.floor(r.from)-1),to:Math.min(n-1,Math.ceil(r.to)+1),
+    x:function(i){return a.coords.logicalToX(i)*k;},y:function(p){return a.coords.priceToY(p,a.scale,a.bounds)*k;}};}
+function ribbon(a,cv){var f=frame(a,cv);if(!f||!cur.ribbon)return;var s=series(a.bars),i=f.from;
+  while(i<=f.to){
+    if(s.fast[i]==null||s.mid[i]==null){i++;continue;}
+    var up=s.fast[i]>=s.mid[i],j=i;
+    while(j+1<=f.to&&s.mid[j+1]!=null&&(s.fast[j+1]>=s.mid[j+1])===up)j++;
+    var end=Math.min(j+1,f.to),ctx=f.ctx,m;ctx.beginPath();
+    for(m=i;m<=end;m++){var X=f.x(m),Y=f.y(s.fast[m]);m===i?ctx.moveTo(X,Y):ctx.lineTo(X,Y);}
+    for(m=end;m>=i;m--)ctx.lineTo(f.x(m),f.y(s.mid[m]));
+    ctx.closePath();ctx.fillStyle=up?cur.ribbon.up:cur.ribbon.down;ctx.fill();i=j+1;}}
+function ema200(a,cv){var f=frame(a,cv);if(!f||!cur.ema200)return;var s=series(a.bars),ctx=f.ctx,on=false;
+  ctx.beginPath();for(var i=f.from;i<=f.to;i++){if(s.slow[i]==null)continue;
+    var X=f.x(i),Y=f.y(s.slow[i]);on?ctx.lineTo(X,Y):ctx.moveTo(X,Y);on=true;}
+  ctx.lineWidth=cur.ema200.width*f.k;ctx.lineJoin='round';ctx.strokeStyle=cur.ema200.color;ctx.stroke();}
+function layer(V,lid,where,draw){V.registerRendererLayer({id:lid,placement:where,create:function(){var cv;
+  return{mount:function(c){cv=c;},render:function(a){if(cv)try{draw(a,cv);}catch(e){}}};}});}
+function use(V,isDark){
+  if(!layers&&V.registerRendererLayer){layers=true;
+    layer(V,'mml.ribbon','below-data',ribbon);layer(V,'mml.ema200','above-data',ema200);}
+  cur=CHART_THEMES[id()];return cur;}
+return{id:id,fill:fill,use:use,emaSeries:emaSeries};
+})();
+"""
 
 JS = """
 (function(){
@@ -506,7 +666,7 @@ showTheme();
 btn.addEventListener('click',function(){
   var next=dark()?'light':'dark';document.documentElement.dataset.theme=next;
   try{localStorage.setItem('theme',next);}catch(e){}
-  showTheme();if(chart){try{chart.setTheme(next);}catch(e){}}});
+  showTheme();if(chart&&TH.id()==='page'){try{chart.setTheme(next);}catch(e){}}});
 function say(t){status.textContent=t;status.style.display=t?'flex':'none';}
 function loadVela(){
   if(window.Vela&&window.Vela.Vela)return Promise.resolve(window.Vela);
@@ -518,9 +678,11 @@ function loadVela(){
   return loading;}
 function clear(){if(chart){try{chart.destroy();}catch(e){}chart=null;}
   Array.prototype.slice.call(box.children).forEach(function(c){if(c!==status)box.removeChild(c);});}
-function close(){token++;clear();modal.classList.remove('show');modal.setAttribute('aria-hidden','true');}
+var current=null;
+TH.fill(document.getElementById('ctheme'),function(){if(current)open(current[0],current[1]);});
+function close(){current=null;token++;clear();modal.classList.remove('show');modal.setAttribute('aria-hidden','true');}
 function open(t,f){
-  var my=++token;clear();title.textContent=t;say('Loading '+t+'\\u2026');
+  current=[t,f];var my=++token;clear();title.textContent=t;say('Loading '+t+'\\u2026');
   modal.classList.add('show');modal.setAttribute('aria-hidden','false');
   Promise.all([loadVela(),fetch(CHART_DIR+'/'+encodeURIComponent(f)).then(function(r){
       if(!r.ok)throw new Error('No chart data for '+t+' today.');return r.json();})])
@@ -528,9 +690,12 @@ function open(t,f){
     if(my!==token)return;
     var data=res[1].map(function(b){return{time:b[0],open:b[1],high:b[2],low:b[3],close:b[4],volume:b[5]};});
     if(!data.length)throw new Error('No chart data for '+t+' today.');
-    say('');chart=new res[0].Vela(box,{data:data,timeframe:'D',theme:dark()?'dark':'light'});
-    CHART_MAS.forEach(function(ma){
-      chart.addNativeIndicator(ma.type,{inputs:{length:ma.length,color:ma.color}});});})
+    say('');var sp=TH.use(res[0],dark());
+    chart=new res[0].Vela(box,{data:data,timeframe:'D',theme:sp.chart||(dark()?'dark':'light'),volume:!sp.volume});
+    if(sp.volume){chart.addNativeIndicator('volume',{inputs:{upColor:sp.volume.up,downColor:sp.volume.down}});}
+    if(sp.candles){try{chart.renderer.applyConfig({candles:sp.candles});}catch(e){}}
+    CHART_MAS.forEach(function(ma,i){
+      chart.addNativeIndicator(ma.type,{inputs:{length:ma.length,color:sp.emas[i]||ma.color}});});})
   .catch(function(e){if(my===token)say(e.message);});}
 document.addEventListener('click',function(e){
   var row=e.target.closest('.srow[data-t]');if(row){open(row.dataset.t,row.dataset.f);return;}
@@ -553,7 +718,7 @@ document.addEventListener('keydown',function(e){
 """
 
 
-def render(totals, sections, date_text, leaders=(), moves=None, base=None):
+def render(totals, sections, date_text, leaders=(), moves=None, base=None, file_date=""):
     total = sum(totals.values()) or 1
     pct = {k: totals[k] / total * 100 for k in ORDER}
     n_ind = sum(len(v) for v in sections.values())
@@ -581,23 +746,24 @@ def render(totals, sections, date_text, leaders=(), moves=None, base=None):
 <div class="hero"><div><h1>Market leadership</h1>
 <div class="sub">{total} classified stocks</div></div>
 <div class="totals"><div class="tnums">{tnums}</div>{bar(pct)}</div></div>
-{leaders_section(leaders)}
 <div class="ihead"><h2>Industries · {n_ind}</h2>
 <span class="note">{MIN_STOCKS_PER_INDUSTRY}+ stocks · Strongest leaders / weakest laggards</span></div>
 {since_line(moves or dict(), base)}
 {body}
+{leaders_section(leaders, file_date)}
 <footer><div>Ranked the way Martin Luk ranks stocks, by how the 9, 21 and 50 day EMAs line up.<br>
 Leading: 9 EMA above 21 EMA above 50 EMA. Lagging: 9 below 21 below 50. Everything else: Mediocre.<br>
 Bars show the share leading, mediocre and lagging. The largest share sets the label. Ties go to Mediocre.<br>
 Click an industry to see its stocks, best one-month return first.<br>
 ▲ / ▼ mark industries that changed group since the last update. Type a ticker in the search box to jump to it.<br>
-Click a stock to open its daily chart (1 year of prices from Yahoo Finance) with the
+Click a stock to open its daily chart (2 years of prices from Yahoo Finance) with the
 <span style="color:#2962ff">9 EMA</span>, <span style="color:#f57c00">21 EMA</span> and
 <span style="color:#8e24aa">50 EMA</span>.<br>
+Pick a chart theme from the Theme menu in the chart window. Every theme except "Match page" also shades the gap between the 9 and 21 EMA and draws a thick 200 EMA.<br>
 1M is the median one-month return. Each stock counts equally. Small groups can be sensitive to individual stocks.</div>
 <div>Source / TradingView · Charts / Yahoo Finance, Vela by LuxAlgo</div></footer>
 </div>{MODAL}
-<script>var VELA_URL={json.dumps(VELA_URL)},VELA_SRI={json.dumps(VELA_SRI)},CHART_DIR={json.dumps(CHART_DIR)},CHART_MAS={json.dumps(CHART_MAS)};{JS}</script>
+<script>var VELA_URL={json.dumps(VELA_URL)},VELA_SRI={json.dumps(VELA_SRI)},CHART_DIR={json.dumps(CHART_DIR)},CHART_MAS={json.dumps(CHART_MAS)},CHART_THEMES={json.dumps(CHART_THEMES)},DEFAULT_CHART_THEME={json.dumps(DEFAULT_CHART_THEME)};{THEME_JS}{JS}</script>
 </body></html>"""
 
 
@@ -618,7 +784,8 @@ def main():
     base = baseline(fetch_prev_state(os.environ.get("SITE_URL")), today)
     moves = changes(sections, base)
     OUTPUT.parent.mkdir(parents=True, exist_ok=True)
-    OUTPUT.write_text(render(totals, sections, date_text, leaders, moves, base), encoding="utf-8")
+    OUTPUT.write_text(render(totals, sections, date_text, leaders, moves, base, today), encoding="utf-8")
+    (OUTPUT.parent / LEADERS_FILE).write_text(leaders_watchlist(leaders), encoding="utf-8")
     (OUTPUT.parent / STATE_FILE).write_text(json.dumps(make_state(sections, today, base)))
     print(f"Wrote {OUTPUT}: {sum(totals.values())} stocks, totals {json.dumps(totals)}")
     shown = set(page_tickers(sections, leaders))
