@@ -3,19 +3,44 @@ name: Daily market leadership
 on:
   schedule:
     - cron: "30 21 * * 1-5"   # 21:30 UTC, Mon-Fri (after the US close all year)
+    - cron: "30 22 * * 1-5"   # backup: GitHub sometimes skips scheduled runs. This one
+                              # stops itself if today's update already went out
+                              # (see backup_check.py).
   workflow_dispatch:          # adds a "Run workflow" button for manual runs
 
 permissions:
   contents: read
+  actions: read     # lets the backup run see whether today's run already succeeded
   pages: write
   id-token: write
 
 concurrency:
   group: pages
-  cancel-in-progress: true
+  cancel-in-progress: false   # wait in line, so a late main run and the backup
+                              # never cut each other off halfway through
 
 jobs:
+  # Decides whether the backup run is needed. The main run and manual
+  # "Run workflow" clicks always go ahead.
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      skip: ${{ steps.check.outputs.skip }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install requests
+      - id: check
+        run: python backup_check.py
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SCHEDULE: ${{ github.event.schedule }}
+
   build:
+    needs: check
+    if: needs.check.outputs.skip != 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
