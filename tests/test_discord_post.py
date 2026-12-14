@@ -138,8 +138,9 @@ def test_main_stops_if_the_page_was_not_built(monkeypatch, tmp_path, posts):
 
 
 # ---------- real screenshots (need Playwright and a browser) ----------
-def fake_page(path, leaders_at_bottom=False):
-    """A page made by build.render with made-up stocks, like a real daily build."""
+def fake_page(path, leaders_on_top=False):
+    """A page made by build.render with made-up stocks, like a real daily build.
+    Top leaders sit at the bottom of the page; leaders_on_top moves them back up."""
     def item(name, k):
         pct = {LEADING: 20, MEDIOCRE: 20, LAGGING: 20}
         pct[k] = 60
@@ -149,12 +150,12 @@ def fake_page(path, leaders_at_bottom=False):
     leaders = [{"symbol": f"NYSE:T{n}", "industry": "Test Industry", "Perf.1M": 50 - n} for n in range(20)]
     page = build.render({LEADING: 500, MEDIOCRE: 300, LAGGING: 700}, sections,
                         "December 13, 2026", leaders)
-    if leaders_at_bottom:                                # what the page looks like with leaders moved down
+    if leaders_on_top:
         start = page.index('<div class="ihead"><h2>Top leaders')
-        end = page.index('<div class="ihead"><h2>Industries')
+        end = page.index("</div>", page.rindex('class="srow"', 0, page.index("<footer>"))) + len("</div></div>")
         block = page[start:end]
         page = page[:start] + page[end:]
-        page = page.replace("<footer>", block + "<footer>")
+        page = page.replace('<div class="ihead"><h2>Industries', block + '<div class="ihead"><h2>Industries')
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(page, encoding="utf-8")
     return path
@@ -173,7 +174,7 @@ def png_size(path):
 
 def test_screenshot_of_top_only_when_leaders_are_on_top(tmp_path):
     exe = browser_path()
-    page = fake_page(tmp_path / "site" / "index.html")
+    page = fake_page(tmp_path / "site" / "index.html", leaders_on_top=True)
     files = dp.take_screenshots(page, tmp_path / "shots", executable_path=exe)
     assert [f.name for f in files] == [dp.TOP_NAME]      # leaders already in the top picture
     assert png_size(files[0]) == (dp.WIDTH * 2, dp.HEIGHT * 2)
@@ -181,7 +182,7 @@ def test_screenshot_of_top_only_when_leaders_are_on_top(tmp_path):
 
 def test_leaders_get_their_own_picture_when_they_are_at_the_bottom(tmp_path):
     exe = browser_path()
-    page = fake_page(tmp_path / "site" / "index.html", leaders_at_bottom=True)
+    page = fake_page(tmp_path / "site" / "index.html")
     files = dp.take_screenshots(page, tmp_path / "shots", executable_path=exe)
     assert [f.name for f in files] == [dp.TOP_NAME, dp.LEADERS_NAME]
     w, h = png_size(files[1])
