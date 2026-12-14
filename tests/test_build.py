@@ -475,7 +475,8 @@ def test_render_top_leaders_are_clickable_and_show_industry():
     page = build.render(totals, sections, "December 13, 2026", leaders=stocks[:1])
     assert "Top leaders · 1" in page
     assert '<span class="ind">R&amp;D Labs</span>' in page
-    assert page.index("Top leaders") < page.index("Industries ·")
+    # at the bottom: after every industry group, just before the footer
+    assert page.index("Lagging ·") < page.index("Top leaders") < page.index("<footer>")
     no_leaders = build.render(totals, sections, "December 13, 2026")
     assert "Top leaders" not in no_leaders
 
@@ -505,3 +506,38 @@ def test_render_has_search_box_with_every_ticker():
     assert '<option value="BRK.B">' in page and '<option value="JPM">' in page
     assert page.count('<option value="JPM">') == 1                   # no duplicates
     assert "is not on today\\u2019s page" in page
+
+
+# ---------- Export button for Top leaders (TradingView watchlist) ----------
+def test_leaders_watchlist_is_tradingview_format_best_first():
+    leaders = [{"symbol": "NASDAQ:NVDA"}, {"symbol": "NYSE:BRK.B"}, {"symbol": "AMEX:SPY"}, {}]
+    assert build.leaders_watchlist(leaders) == "NASDAQ:NVDA,NYSE:BRK.B,AMEX:SPY\n"
+    assert build.leaders_watchlist([]) == "\n"
+
+
+def test_render_has_export_button_hidden_in_screenshots():
+    stocks = [dict(make("Banks", LEADING, 4.0), symbol="NYSE:ABC")] * 10
+    totals, sections = build.summarise(stocks)
+    page = build.render(totals, sections, "December 14, 2026", leaders=stocks[:1], file_date="2026-12-14")
+    assert 'href="top-leaders.txt" download="top-leaders-2026-12-14.txt"' in page
+    assert "Export to TradingView" in page
+    # it sits inside a .tools element, which the Discord screenshot hides
+    i = page.index('class="export"')
+    assert page.rfind('<span class="tools">', 0, i) > page.index("Top leaders")
+    # the list still follows its heading directly (the screenshot code relies on it)
+    assert '</div><div class="leaders">' in page
+    assert 'class="export"' not in build.render(totals, sections, "December 14, 2026")  # no list, no button
+
+
+def test_main_writes_the_watchlist_file(tmp_path, monkeypatch):
+    rows = [{"s": f"NASDAQ:T{i}", "d": [f"T{i}", 100, float(i), "Semis", 5e9, 1_000_000]} for i in range(150)]
+    class Resp:
+        def raise_for_status(self): pass
+        def json(self): return {"data": rows}
+    monkeypatch.setattr(build.requests, "post", lambda *a, **k: Resp())
+    monkeypatch.setattr(build.yf, "download", lambda tickers, **k: trend_frame(tickers, lambda t: "up"))
+    monkeypatch.setattr(build, "OUTPUT", tmp_path / "index.html")
+    build.main()
+    syms = (tmp_path / "top-leaders.txt").read_text().strip().split(",")
+    assert len(syms) == build.TOP_LEADERS
+    assert syms[:2] == ["NASDAQ:T149", "NASDAQ:T148"]     # best 1M first, with exchange
