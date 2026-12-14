@@ -30,6 +30,7 @@ CHART_DIR = "charts"                # daily price files go in site/charts/
 CHART_PERIOD = "1y"                 # how much daily history each chart shows
 CHART_BATCH = 100                   # tickers per yFinance download
 STATE_FILE = "state.json"           # today's industry labels, read back tomorrow
+LEADERS_FILE = "top-leaders.txt"    # Top leaders as a TradingView watchlist, for the Export button
 EMA_FAST, EMA_MID, EMA_SLOW = 9, 21, 50   # Martin Luk's three EMAs
 # ---------------------------------------------
 
@@ -391,6 +392,9 @@ overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 @media (max-width:900px){.leaders{grid-template-columns:repeat(2,1fr)}}
 @media (max-width:600px){.leaders{grid-template-columns:1fr}.date{flex-wrap:wrap;gap:8px}
 .search input{width:120px}}
+.lnote{display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+.export{border:1px solid var(--line);background:var(--panel);color:var(--fg);border-radius:16px;
+padding:4px 12px;font-size:13px;text-decoration:none;white-space:nowrap}.export:hover{background:var(--hover)}
 .theme{border:1px solid var(--line);background:var(--panel);color:var(--fg);border-radius:16px;
 padding:4px 12px;font-size:13px;cursor:pointer}.theme:hover{background:var(--hover)}
 """
@@ -444,12 +448,24 @@ def leader_row(s):
             f'<span>{p_txt}</span></div>')
 
 
-def leaders_section(leaders):
+def leaders_watchlist(leaders):
+    """The Top leaders as a TradingView watchlist file: EXCHANGE:TICKER,
+    comma separated, best first. Import it with TradingView's "Import list"."""
+    return ",".join(s["symbol"] for s in leaders if s.get("symbol")) + "\n"
+
+
+def leaders_section(leaders, file_date=""):
     if not leaders:
         return ""
     rows = "".join(leader_row(s) for s in leaders)
+    name = f"top-leaders-{file_date}.txt" if file_date else LEADERS_FILE
+    # .tools is hidden in the Discord screenshot, so the button stays out of the picture
+    export = (f'<span class="tools"><a class="export" href="{LEADERS_FILE}" '
+              f'download="{html.escape(name)}" title="Download as a TradingView watchlist (use Import list in TradingView)">'
+              f'⬇ Export to TradingView</a></span>')
     return (f'<div class="ihead"><h2>Top leaders · {len(leaders)}</h2>'
-            f'<span class="note">Leading stocks from every industry · best one-month return first</span></div>'
+            f'<span class="lnote"><span class="note">Leading stocks from every industry · best one-month return first</span>'
+            f'{export}</span></div>'
             f'<div class="leaders">{rows}</div>')
 
 
@@ -553,7 +569,7 @@ document.addEventListener('keydown',function(e){
 """
 
 
-def render(totals, sections, date_text, leaders=(), moves=None, base=None):
+def render(totals, sections, date_text, leaders=(), moves=None, base=None, file_date=""):
     total = sum(totals.values()) or 1
     pct = {k: totals[k] / total * 100 for k in ORDER}
     n_ind = sum(len(v) for v in sections.values())
@@ -585,7 +601,7 @@ def render(totals, sections, date_text, leaders=(), moves=None, base=None):
 <span class="note">{MIN_STOCKS_PER_INDUSTRY}+ stocks · Strongest leaders / weakest laggards</span></div>
 {since_line(moves or dict(), base)}
 {body}
-{leaders_section(leaders)}
+{leaders_section(leaders, file_date)}
 <footer><div>Ranked the way Martin Luk ranks stocks, by how the 9, 21 and 50 day EMAs line up.<br>
 Leading: 9 EMA above 21 EMA above 50 EMA. Lagging: 9 below 21 below 50. Everything else: Mediocre.<br>
 Bars show the share leading, mediocre and lagging. The largest share sets the label. Ties go to Mediocre.<br>
@@ -618,7 +634,8 @@ def main():
     base = baseline(fetch_prev_state(os.environ.get("SITE_URL")), today)
     moves = changes(sections, base)
     OUTPUT.parent.mkdir(parents=True, exist_ok=True)
-    OUTPUT.write_text(render(totals, sections, date_text, leaders, moves, base), encoding="utf-8")
+    OUTPUT.write_text(render(totals, sections, date_text, leaders, moves, base, today), encoding="utf-8")
+    (OUTPUT.parent / LEADERS_FILE).write_text(leaders_watchlist(leaders), encoding="utf-8")
     (OUTPUT.parent / STATE_FILE).write_text(json.dumps(make_state(sections, today, base)))
     print(f"Wrote {OUTPUT}: {sum(totals.values())} stocks, totals {json.dumps(totals)}")
     shown = set(page_tickers(sections, leaders))
