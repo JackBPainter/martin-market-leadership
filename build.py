@@ -24,7 +24,7 @@ MIN_MARKET_CAP = 2_000_000_000      # $2B and up
 MIN_PRICE = 5                       # $5 and up
 MIN_DOLLAR_VOLUME = 20_000_000      # 30-day avg volume x price
 MIN_STOCKS_PER_INDUSTRY = 10        # smaller industries are hidden
-TOP_LEADERS = 20                    # how many stocks the "Top leaders" list shows
+TOP_LEADERS = 50                    # how many stocks the "Top leaders" list shows
 OUTPUT = Path("site/index.html")
 CHART_DIR = "charts"                # daily price files go in site/charts/
 CHART_PERIOD = "2y"                 # daily history per chart (2 years, so the 200 EMA is drawn across the view)
@@ -271,6 +271,16 @@ def top_leaders(stocks, n=TOP_LEADERS):
     return sorted(leaders, key=perf_sort_key)[:n]
 
 
+def leaders_by_industry(leaders):
+    """The Top leaders grouped by industry, industries A to Z, each group
+    keeping the list's own order (best one-month return first).
+    Returns [(industry, [stocks])]."""
+    groups = {}
+    for s in leaders:
+        groups.setdefault(s.get("industry") or "Other", []).append(s)
+    return [(name, groups[name]) for name in sorted(groups, key=str.casefold)]
+
+
 # ---------------- What changed since yesterday ----------------
 def industry_labels(sections):
     """{industry name: label} for every industry on the page."""
@@ -476,11 +486,13 @@ padding:4px 12px;font-size:13px;width:150px}
 .move{font-size:12px;font-weight:600;margin-left:8px;white-space:nowrap}
 .move.up{color:var(--cL)}.move.down{color:var(--cG)}.move.new{color:var(--muted)}
 .since{color:var(--muted);font-size:14px;margin-top:8px}
-.leaders{display:grid;grid-template-columns:repeat(4,1fr);column-gap:28px;margin-top:10px}
-.leaders .srow span.ind{color:var(--muted);font-size:12px;flex:1;margin:0 8px;
-overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-@media (max-width:900px){.leaders{grid-template-columns:repeat(2,1fr)}}
-@media (max-width:600px){.leaders{grid-template-columns:1fr}.date{flex-wrap:wrap;gap:8px}
+.leaders{columns:4;column-gap:28px;margin-top:10px}
+.lgroup{padding-bottom:14px}
+.leaders .srow{break-inside:avoid}
+.lgroup h4{break-after:avoid;margin:0 0 2px;font-size:13px;font-weight:600;color:var(--muted);
+padding-bottom:4px;border-bottom:1px solid var(--line)}
+@media (max-width:900px){.leaders{columns:2}}
+@media (max-width:600px){.leaders{columns:1}.date{flex-wrap:wrap;gap:8px}
 .search input{width:120px}}
 .lnote{display:flex;align-items:center;gap:14px;flex-wrap:wrap}
 .export{border:1px solid var(--line);background:var(--panel);color:var(--fg);border-radius:16px;
@@ -534,29 +546,34 @@ def leader_row(s):
     t = ticker(s.get("symbol", "?"))
     return (f'<div class="srow" role="button" tabindex="0" title="Open daily chart" '
             f'data-t="{html.escape(t)}" data-f="{html.escape(chart_file(t))}">'
-            f'<b>{html.escape(t)}</b><span class="ind">{html.escape(s.get("industry", ""))}</span>'
-            f'<span>{p_txt}</span></div>')
+            f'<b>{html.escape(t)}</b><span>{p_txt}</span></div>')
 
 
 def leaders_watchlist(leaders):
     """The Top leaders as a TradingView watchlist file: EXCHANGE:TICKER,
-    comma separated, best first. Import it with TradingView's "Import list"."""
-    return ",".join(s["symbol"] for s in leaders if s.get("symbol")) + "\n"
+    comma separated, in the same order as the page (industries A to Z, best
+    first within each). Import it with TradingView's "Import list"."""
+    ordered = [s for _, group in leaders_by_industry(leaders) for s in group]
+    return ",".join(s["symbol"] for s in ordered if s.get("symbol")) + "\n"
 
 
 def leaders_section(leaders, file_date=""):
     if not leaders:
         return ""
-    rows = "".join(leader_row(s) for s in leaders)
+    groups = "".join(
+        f'<div class="lgroup"><h4>{html.escape(name)} · {len(group)}</h4>'
+        + "".join(leader_row(s) for s in group) + "</div>"
+        for name, group in leaders_by_industry(leaders))
     name = f"top-leaders-{file_date}.txt" if file_date else LEADERS_FILE
     # .tools is hidden in the Discord screenshot, so the button stays out of the picture
     export = (f'<span class="tools"><a class="export" href="{LEADERS_FILE}" '
               f'download="{html.escape(name)}" title="Download as a TradingView watchlist (use Import list in TradingView)">'
               f'⬇ Export to TradingView</a></span>')
     return (f'<div class="ihead"><h2>Top leaders · {len(leaders)}</h2>'
-            f'<span class="lnote"><span class="note">Leading stocks above the 9, 21 and 50 EMA · best one-month return first</span>'
+            f'<span class="lnote"><span class="note">The {TOP_LEADERS} leading stocks above the 9, 21 and 50 EMA '
+            f'with the best one-month return · grouped by industry A–Z</span>'
             f'{export}</span></div>'
-            f'<div class="leaders">{rows}</div>')
+            f'<div class="leaders">{groups}</div>')
 
 
 def since_line(moves, base):
