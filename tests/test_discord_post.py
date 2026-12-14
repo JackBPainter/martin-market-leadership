@@ -61,10 +61,14 @@ def test_looks_like_webhook(url, ok):
 def test_page_date_and_message_text():
     assert dp.page_date("<title>Market leadership · December 13, 2026</title>") == "December 13, 2026"
     assert dp.page_date("<title>Something else</title>") == ""
-    text = dp.message_text("December 13, 2026", "https://x.github.io/y/")
-    assert "Market leadership · December 13, 2026" in text
-    assert "<https://x.github.io/y/>" in text            # link without a big preview card
-    assert "Full page" not in dp.message_text("December 13, 2026")
+    assert dp.message_text("December 13, 2026") == "📈 **Market leadership · December 13, 2026**"
+    assert dp.message_text("") == "📈 **Market leadership**"
+
+
+def test_discord_post_has_no_links_or_github_name():
+    text = dp.message_text("December 13, 2026").lower()
+    for bad in ("http", "github", "www.", ".io", "jack"):
+        assert bad not in text
 
 
 # ---------- sending ----------
@@ -194,13 +198,14 @@ def test_main_end_to_end_with_fake_discord(tmp_path, monkeypatch, posts, capsys)
     monkeypatch.chdir(tmp_path)
     fake_page(Path("site/index.html"))
     monkeypatch.setenv("DISCORD_WEBHOOK_URL", FAKE_HOOK)
-    monkeypatch.setenv("SITE_URL", "https://x.github.io/y/")
+    monkeypatch.setenv("SITE_URL", "https://someone.github.io/page/")   # must NOT end up in the post
     if exe:
         monkeypatch.setenv("CHROMIUM_PATH", exe)
     assert dp.main() == 0
     assert len(posts) == 1
     payload = json.loads(posts[0]["data"]["payload_json"])
     assert "December 13, 2026" in payload["content"]
+    assert "github" not in payload["content"] and "http" not in payload["content"]
     assert posts[0]["files"]["files[0]"][1][:8] == b"\x89PNG\r\n\x1a\n"
     assert "fake-token" not in capsys.readouterr().out
 
