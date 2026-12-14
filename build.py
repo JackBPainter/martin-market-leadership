@@ -123,6 +123,7 @@ def add_emas(stocks, charts):
         if None in values:
             continue
         s["EMA_FAST"], s["EMA_MID"], s["EMA_SLOW"] = values
+        s["last_close"] = closes[-1]          # the same close the EMAs end on
         ranked.append(s)
     return ranked
 
@@ -177,10 +178,20 @@ def summarise(stocks):
     return totals, sections
 
 
+def above_all_emas(s):
+    """True when the latest close is above the 9, 21 and 50 EMA."""
+    price = s.get("last_close", s.get("close"))
+    if price is None:
+        return False
+    return all(price > s[k] for k in ("EMA_FAST", "EMA_MID", "EMA_SLOW"))
+
+
 def top_leaders(stocks, n=TOP_LEADERS):
     """The best leading stocks across every industry, best one-month return
-    first. Call after summarise(), which gives each stock its class."""
-    leaders = [s for s in stocks if s.get("class") == LEADING]
+    first. Only stocks whose price is above all three of Martin's EMAs
+    (9 / 21 / 50) make the list, so it can hold fewer than n on a weak day.
+    Call after summarise(), which gives each stock its class."""
+    leaders = [s for s in stocks if s.get("class") == LEADING and above_all_emas(s)]
     return sorted(leaders, key=perf_sort_key)[:n]
 
 
@@ -464,7 +475,7 @@ def leaders_section(leaders, file_date=""):
               f'download="{html.escape(name)}" title="Download as a TradingView watchlist (use Import list in TradingView)">'
               f'⬇ Export to TradingView</a></span>')
     return (f'<div class="ihead"><h2>Top leaders · {len(leaders)}</h2>'
-            f'<span class="lnote"><span class="note">Leading stocks from every industry · best one-month return first</span>'
+            f'<span class="lnote"><span class="note">Leading stocks above the 9, 21 and 50 EMA · best one-month return first</span>'
             f'{export}</span></div>'
             f'<div class="leaders">{rows}</div>')
 

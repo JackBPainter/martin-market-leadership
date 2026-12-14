@@ -138,7 +138,7 @@ def test_parse_drops_missing_values_and_thin_volume():
 # ---------- summarise ----------
 def make(ind, cls, perf=0.0):
     f, m, s = {LEADING: (110, 105, 100), LAGGING: (90, 95, 100), MEDIOCRE: (104, 105, 100)}[cls]
-    return {"symbol": "X", "close": f, "EMA_FAST": f, "EMA_MID": m, "EMA_SLOW": s,
+    return {"symbol": "X", "close": f + 1, "EMA_FAST": f, "EMA_MID": m, "EMA_SLOW": s,
             "Perf.1M": perf, "industry": ind}
 
 
@@ -541,3 +541,40 @@ def test_main_writes_the_watchlist_file(tmp_path, monkeypatch):
     syms = (tmp_path / "top-leaders.txt").read_text().strip().split(",")
     assert len(syms) == build.TOP_LEADERS
     assert syms[:2] == ["NASDAQ:T149", "NASDAQ:T148"]     # best 1M first, with exchange
+
+
+# ---------- Top leaders must be above all of Martin's EMAs ----------
+def lead(sym, perf, price):
+    """A Leading stock (9 EMA 110 > 21 EMA 105 > 50 EMA 100) at a given price."""
+    return dict(make("Semis", LEADING, perf), symbol=sym, last_close=price)
+
+
+def test_top_leaders_only_keeps_stocks_above_all_three_emas():
+    stocks = [lead("NYSE:ABOVE", 5, 111),       # above 9, 21 and 50: kept
+              lead("NYSE:ON9", 9, 110),         # sitting on the 9 EMA: not above it
+              lead("NYSE:UNDER9", 8, 107),      # under the 9, above 21 and 50
+              lead("NYSE:UNDER21", 7, 102),     # under 9 and 21
+              lead("NYSE:UNDER50", 6, 95)]      # under all three
+    build.summarise(stocks)
+    assert [s["symbol"] for s in build.top_leaders(stocks)] == ["NYSE:ABOVE"]
+
+
+def test_top_leaders_can_be_fewer_than_20_on_a_weak_day():
+    stocks = ([lead(f"NYSE:A{i}", i, 120) for i in range(5)] +
+              [lead(f"NYSE:B{i}", 50 + i, 104) for i in range(30)])     # strong 1M but under the 9 EMA
+    build.summarise(stocks)
+    top = build.top_leaders(stocks)
+    assert len(top) == 5 and all(s["symbol"].startswith("NYSE:A") for s in top)
+    totals, sections = build.summarise(stocks)
+    page = build.render(totals, sections, "December 14, 2026", leaders=top)
+    assert "Top leaders · 5" in page
+    assert "above the 9, 21 and 50 EMA" in page
+
+
+def test_add_emas_remembers_the_latest_yahoo_close():
+    up = [[0, 0, 0, 0, 50 + i, 0] for i in range(100)]
+    s = build.add_emas([{"symbol": "NYSE:UP"}], {"UP": up})[0]
+    assert s["last_close"] == 149
+    assert build.above_all_emas(s)                      # a steady climb sits above all three
+    down = [[0, 0, 0, 0, 200 - i, 0] for i in range(100)]
+    assert not build.above_all_emas(build.add_emas([{"symbol": "NYSE:DN"}], {"DN": down})[0])
