@@ -267,6 +267,67 @@ def test_bars_from_frame_skips_gaps_and_uses_ms():
     assert bars[0] == [1796083200000, 10.0, 12.0, 9.0, 11.0, 1000]  # 2026-12-01 in ms
 
 
+def slow_bars(frame):
+    """The old row-by-row version of bars_from_frame, kept here so the fast
+    version can be checked against it number for number."""
+    bars = []
+    for ts, r in frame.iterrows():
+        vals = [r.get(k) for k in ("Open", "High", "Low", "Close")]
+        if any(v is None or v != v for v in vals):
+            continue
+        vol = r.get("Volume")
+        vol = 0 if vol is None or vol != vol else int(vol)
+        bars.append([int(ts.timestamp() * 1000)] + [round(float(v), 4) for v in vals] + [vol])
+    return bars
+
+
+def yahoo_like_frame(days=300, seed=7, tz="America/New_York"):
+    """Random real-looking prices (floats with long decimals), a few gaps."""
+    import numpy as np
+    rng = np.random.default_rng(seed)
+    idx = pd.bdate_range("2024-12-13", periods=days, tz=tz)
+    cols = ["Open", "High", "Low", "Close", "Adj Close", "Volume"]
+    frame = pd.DataFrame(rng.random((days, 6)) * 500 + 0.01, index=idx, columns=cols)
+    frame["Volume"] = (frame["Volume"] * 1e6).round()
+    for _ in range(15):                                   # random missing values
+        frame.iloc[rng.integers(days), rng.integers(6)] = float("nan")
+    return frame
+
+
+@pytest.mark.parametrize("tz", ["America/New_York", "UTC", None])
+def test_fast_bars_match_the_old_row_by_row_version(tz):
+    frame = yahoo_like_frame(tz=tz)
+    assert build.bars_from_frame(frame) == slow_bars(frame)
+
+
+def test_fast_bars_handle_odd_frames():
+    frame = yahoo_like_frame(days=20)
+    no_vol = frame.drop(columns="Volume")
+    assert build.bars_from_frame(no_vol) == slow_bars(no_vol)      # volume 0
+    assert all(b[5] == 0 for b in build.bars_from_frame(no_vol))
+    assert build.bars_from_frame(frame.iloc[0:0]) == []             # no rows
+    empty = frame.copy()
+    empty["Close"] = float("nan")
+    assert build.bars_from_frame(empty) == []                       # no prices at all
+    assert build.bars_from_frame(frame.drop(columns="Low")) == []   # a column missing
+    ints = fake_frame(["AAA"], days=4)["AAA"]                       # whole numbers
+    assert build.bars_from_frame(ints) == slow_bars(ints)
+
+
+def test_fast_bars_are_much_faster_than_row_by_row():
+    import time
+    frame = yahoo_like_frame(days=500)
+    t = time.perf_counter()
+    for _ in range(5):
+        slow_bars(frame)
+    slow = time.perf_counter() - t
+    t = time.perf_counter()
+    for _ in range(5):
+        build.bars_from_frame(frame)
+    fast = time.perf_counter() - t
+    assert fast * 3 < slow, f"fast {fast:.3f}s vs slow {slow:.3f}s"   # really ~10x; 3x leaves room for noisy machines
+
+
 def test_fetch_charts_batches_and_maps_share_classes(monkeypatch, fake_yahoo):
     monkeypatch.setattr(build, "CHART_BATCH", 2)
     out = build.fetch_charts(["AAPL", "BRK.B", "MSFT", "AAPL"])
