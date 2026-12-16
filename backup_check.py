@@ -1,41 +1,62 @@
 """Decide whether this run of the daily workflow should go ahead.
 
-GitHub sometimes starts scheduled runs late, or drops them when it is busy.
-So the workflow has two start times on weekdays:
+Goal: one page update and one Discord post per market day.
 
-    21:30 UTC  the main run   - always goes ahead
-    22:30 UTC  the backup run - goes ahead only if no run has already
-                                finished successfully since 21:00 UTC today
+The workflow has two scheduled start times on weekdays (21:30 and 22:30 UTC),
+because GitHub sometimes drops scheduled runs. GitHub can also start them
+very late - we have seen 12 to 18 hours late. So the rule does not care which
+start time a run came from, or when it actually starts:
 
-That way you get exactly one page update and one Discord post per evening,
-even if GitHub skips the main run. Manual "Run workflow" clicks always go ahead.
+    A scheduled run stops itself if any run has already finished
+    successfully since the latest US market close (the most recent
+    weekday 21:00 UTC).
+
+Examples (all UTC):
+    Tue 21:31  main run, nothing since Tue 21:00          -> goes ahead
+    Tue 22:31  backup, main run succeeded at 21:34        -> stops
+    Wed 09:33  Tuesday's main run, 12 hours late          -> goes ahead (nothing since Tue 21:00)
+    Wed 09:55  Tuesday's backup, 11 hours late            -> stops (09:33 run counts)
+
+Manual "Run workflow" clicks always go ahead - you asked for them.
 
 Run inside GitHub Actions (it prints skip=true or skip=false for the workflow).
 """
 import os
 import sys
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import requests
 
-BACKUP_CRON = "30 22 * * 1-5"   # must match the second cron line in daily.yml
-WINDOW_START_HOUR = 21          # a success from 21:00 UTC today counts as "already done"
+CLOSE_HOUR = 21   # 21:00 UTC: at or after the US close (16:00 New York) all year
 
 
-def should_skip(event_name, schedule, runs, now, this_run_id=None):
-    """True when this is the backup run and today's update already went out.
+def latest_close(now):
+    """The most recent weekday 21:00 UTC at or before `now`."""
+    t = now.replace(hour=CLOSE_HOUR, minute=0, second=0, microsecond=0)
+    if t > now:
+        t -= timedelta(days=1)
+    while t.weekday() >= 5:          # Saturday=5, Sunday=6 -> back to Friday
+        t -= timedelta(days=1)
+    return t
+
+
+def parse_time(text):
+    return datetime.strptime(text, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+
+
+def should_skip(event_name, runs, now, this_run_id=None):
+    """True when this is a scheduled run and this market day's update already went out.
 
     runs: the workflow's recent runs from the GitHub API (dicts with
           'id', 'conclusion' and 'created_at' like '2026-12-14T21:31:05Z').
     """
-    if event_name != "schedule" or schedule != BACKUP_CRON:
+    if event_name != "schedule":
         return False
-    window_start = now.replace(hour=WINDOW_START_HOUR, minute=0, second=0, microsecond=0)
+    since = latest_close(now)
     for r in runs:
         if r.get("id") == this_run_id or r.get("conclusion") != "success":
             continue
-        created = datetime.strptime(r["created_at"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
-        if window_start <= created <= now:
+        if since <= parse_time(r["created_at"]) <= now:
             return True
     return False
 
@@ -51,17 +72,18 @@ def recent_runs(repo, token):
 def main(now=None):
     now = now or datetime.now(timezone.utc)
     event = os.environ.get("GITHUB_EVENT_NAME", "")
-    schedule = os.environ.get("SCHEDULE", "")
     skip = False
-    if event == "schedule" and schedule == BACKUP_CRON:
+    if event == "schedule":
+        print(f"Scheduled run ({os.environ.get('SCHEDULE', '?')}); checking for an update "
+              f"since {latest_close(now):%a %d %b %H:%M} UTC.")
         try:
             runs = recent_runs(os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_TOKEN"])
             run_id = int(os.environ.get("GITHUB_RUN_ID", "0"))
-            skip = should_skip(event, schedule, runs, now, run_id)
+            skip = should_skip(event, runs, now, run_id)
         except Exception as e:                            # noqa: BLE001
             # Can't tell? Better a rare double post than no post at all.
             print(f"Couldn't check earlier runs ({e}); going ahead.")
-    print("Today's update already went out - backup run skipping." if skip
+    print("This market day's update already went out - skipping." if skip
           else "Going ahead with the update.")
     out = os.environ.get("GITHUB_OUTPUT")
     if out:
