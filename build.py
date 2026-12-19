@@ -667,11 +667,7 @@ def card(i, move=None, delta=None, when="the last update"):
     pcts = "".join(
         f'<span><span class="dot {CLS[k]}"></span>{round(i["pct"][k])}%'
         f'{lead_arrow if k == LEADING else ""}</span>' for k in ORDER)
-    rank = ""
-    if d.get("rank"):
-        places = abs(d.get("rank_change") or 0)
-        rank = (f' · Rank #{d["rank"]}'
-                + delta_arrow(d.get("rank_change"), "", "place" if places == 1 else "places", when))
+    rank = f' · Rank #{d["rank"]}' if d.get("rank") else ""
     return (f'<details class="card"><summary>'
             f'<div class="name">{html.escape(i["name"])}{move_badge(move)}<span class="chev">▶</span></div>'
             f'<div class="meta"><span>{i["n"]} stocks{rank}</span><span>{m_txt}</span></div>'
@@ -851,8 +847,8 @@ Leading: 9 EMA above 21 EMA above 50 EMA. Lagging: 9 below 21 below 50. Everythi
 Bars show the share leading, mediocre and lagging. The largest share sets the label. Ties go to Mediocre.<br>
 Click an industry to see its stocks, best one-month return first.<br>
 ▲ / ▼ mark industries that changed group since the last update.
-Rank #1 is the industry with the most stocks Leading; ▲3 next to the rank means it climbed 3 places,
-and ▲8% next to the green % means 8% more of its stocks are Leading than at the last update. Type a ticker in the search box to jump to it.<br>
+Rank #1 is the industry with the most stocks Leading. ▲8% next to the green % means
+8% more of its stocks are Leading than at the last update. Type a ticker in the search box to jump to it.<br>
 Click a stock to open its daily chart (2 years of prices from Yahoo Finance) with the
 <span style="color:#2962ff">9 EMA</span>, <span style="color:#f57c00">21 EMA</span> and
 <span style="color:#8e24aa">50 EMA</span>.<br>

@@ -833,7 +833,7 @@ def test_delta_arrow_text_and_colour():
     assert build.delta_arrow(0, "", "places", "x") == "" and build.delta_arrow(None, "", "places", "x") == ""
 
 
-def test_render_shows_rank_and_both_arrows():
+def test_render_shows_rank_without_arrow_and_percent_arrow():
     secs = mixed_sections({"Semis": (8, 2, 0), "Banks": (5, 5, 0), "Oil": (5, 0, 5)})
     base = {"date": "2026-12-18", "labels": {"Semis": LEADING, "Banks": MEDIOCRE, "Oil": MEDIOCRE},
             "stats": {"Semis": {"rank": 3, "leading": 70.0}, "Banks": {"rank": 2, "leading": 50.0},
@@ -841,12 +841,12 @@ def test_render_shows_rank_and_both_arrows():
     page = build.render({LEADING: 18, MEDIOCRE: 7, LAGGING: 5}, secs, "December 19, 2026",
                         moves=build.changes(secs, base), base=base)
     semis = page[page.index(">Semis<"):page.index("</summary>", page.index(">Semis<"))]
-    assert "Rank #1" in semis and ">▲2<" in semis and ">▲10%<" in semis
-    assert 'title="Up 2 places since December 18"' in semis
+    assert "Rank #1</span>" in semis and ">▲10%<" in semis     # no arrow after the rank
+    assert ">▲2<" not in semis and "places since" not in semis
     banks = page[page.index(">Banks<"):page.index("</summary>", page.index(">Banks<"))]
     assert "Rank #2" in banks and "delta" not in banks              # unchanged: no arrows
     oil = page[page.index(">Oil<"):page.index("</summary>", page.index(">Oil<"))]
-    assert "Rank #3" in oil and ">▼2<" in oil and ">▼20%<" in oil
+    assert "Rank #3</span>" in oil and ">▼20%<" in oil and ">▼2<" not in oil
 
 
 def test_main_saves_stats_for_tomorrow(tmp_path, monkeypatch):
