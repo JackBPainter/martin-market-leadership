@@ -30,7 +30,7 @@ OUTPUT = Path("site/index.html")
 CHART_DIR = "charts"                # daily price files go in site/charts/
 CHART_PERIOD = "2y"                 # daily history per chart (2 years, so the 200 EMA is drawn across the view)
 CHART_BATCH = 100                   # tickers per yFinance download
-STATE_FILE = "state.json"           # today's industry labels, read back tomorrow
+STATE_FILE = "state.json"           # today's industry labels, ranks and % Leading, read back tomorrow
 LEADERS_FILE = "top-leaders.txt"    # Top leaders as a TradingView watchlist, for the Export button
 EMA_FAST, EMA_MID, EMA_SLOW = 9, 21, 50   # Martin Luk's three EMAs
 # ---------------------------------------------
@@ -288,6 +288,36 @@ def industry_labels(sections):
     return {i["name"]: k for k in ORDER for i in sections[k]}
 
 
+def industry_stats(sections):
+    """{industry: {"rank": 1.., "leading": % of its stocks Leading}} for every
+    industry on the page. Rank 1 = strongest: highest % Leading, then lowest
+    % Lagging, then name (so ties always come out the same way)."""
+    items = [i for k in ORDER for i in sections[k]]
+    items.sort(key=lambda i: (-i["pct"][LEADING], i["pct"][LAGGING], i["name"]))
+    return {i["name"]: {"rank": n, "leading": round(i["pct"][LEADING], 1)}
+            for n, i in enumerate(items, 1)}
+
+
+def deltas(sections, base):
+    """{industry: {"rank", "rank_change", "leading_change"}}.
+    rank_change: places climbed since the baseline (+3 = up 3, -2 = down 2).
+    leading_change: change in % Leading, whole numbers (+8 = 8% more Leading).
+    Both are None when there is nothing to compare with (first day, or an
+    industry that wasn't on the page then)."""
+    now = industry_stats(sections)
+    old = (base or {}).get("stats") or {}
+    out = {}
+    for name, st in now.items():
+        before = old.get(name) if isinstance(old.get(name), dict) else None
+        rc = lc = None
+        if before and isinstance(before.get("rank"), int):
+            rc = before["rank"] - st["rank"]
+        if before and isinstance(before.get("leading"), (int, float)):
+            lc = round(st["leading"] - before["leading"])
+        out[name] = {"rank": st["rank"], "rank_change": rc, "leading_change": lc}
+    return out
+
+
 def baseline(prev_state, today):
     """Which earlier day to compare with. prev_state is the state.json the
     live page published last time (or None). If that was built today too
@@ -297,11 +327,15 @@ def baseline(prev_state, today):
         return None
     if prev_state.get("date") == today:
         return prev_state.get("prev")
-    return {"date": prev_state.get("date"), "labels": prev_state["labels"]}
+    base = {"date": prev_state.get("date"), "labels": prev_state["labels"]}
+    if isinstance(prev_state.get("stats"), dict):     # older state files don't have it
+        base["stats"] = prev_state["stats"]
+    return base
 
 
 def make_state(sections, today, base):
-    return {"date": today, "labels": industry_labels(sections), "prev": base}
+    return {"date": today, "labels": industry_labels(sections),
+            "stats": industry_stats(sections), "prev": base}
 
 
 def changes(sections, base):
@@ -498,6 +532,8 @@ padding:4px 12px;font-size:13px;width:150px}
 @keyframes hit{0%,40%{background:#ffd54a66}100%{background:transparent}}
 .move{font-size:12px;font-weight:600;margin-left:8px;white-space:nowrap}
 .move.up{color:var(--cL)}.move.down{color:var(--cG)}.move.new{color:var(--muted)}
+.delta{font-size:12px;font-weight:700;margin-left:5px;white-space:nowrap}
+.delta.up{color:var(--cL)}.delta.down{color:var(--cG)}
 .since{color:var(--muted);font-size:14px;margin-top:8px}
 .leaders{columns:4;column-gap:28px;margin-top:10px}
 .lgroup{padding-bottom:14px}
@@ -589,6 +625,14 @@ def leaders_section(leaders, file_date=""):
             f'<div class="leaders">{groups}</div>')
 
 
+def baseline_when(base):
+    """'December 17' for the day we compare with, or 'the last update'."""
+    try:
+        return datetime.strptime(base["date"], "%Y-%m-%d").strftime("%B %-d")
+    except (TypeError, ValueError, KeyError):
+        return "the last update"
+
+
 def since_line(moves, base):
     """One sentence under the industries heading about what changed."""
     if not base or not base.get("date"):
@@ -605,14 +649,28 @@ def since_line(moves, base):
             f'<span class="cL">{up} moved up</span>, <span class="cG">{down} moved down</span>.</div>')
 
 
-def card(i, move=None):
+def delta_arrow(change, unit, what, when):
+    """A small green ▲n or red ▼n. Nothing when unchanged or unknown."""
+    if not change:
+        return ""
+    up = change > 0
+    words = f"{'Up' if up else 'Down'} {abs(change)}{unit} {what} since {when}"
+    return (f'<span class="delta {"up" if up else "down"}" title="{html.escape(words)}">'
+            f'{"▲" if up else "▼"}{abs(change)}{unit}</span>')
+
+
+def card(i, move=None, delta=None, when="the last update"):
     m = i["median_1m"]
     m_txt = "1M n/a" if m is None else f"1M {m:+.2f}%"
+    d = delta or {}
+    lead_arrow = delta_arrow(d.get("leading_change"), "%", "in stocks Leading", when)
     pcts = "".join(
-        f'<span><span class="dot {CLS[k]}"></span>{round(i["pct"][k])}%</span>' for k in ORDER)
+        f'<span><span class="dot {CLS[k]}"></span>{round(i["pct"][k])}%'
+        f'{lead_arrow if k == LEADING else ""}</span>' for k in ORDER)
+    rank = f' · Rank #{d["rank"]}' if d.get("rank") else ""
     return (f'<details class="card"><summary>'
             f'<div class="name">{html.escape(i["name"])}{move_badge(move)}<span class="chev">▶</span></div>'
-            f'<div class="meta"><span>{i["n"]} stocks</span><span>{m_txt}</span></div>'
+            f'<div class="meta"><span>{i["n"]} stocks{rank}</span><span>{m_txt}</span></div>'
             f'{bar(i["pct"])}<div class="pcts">{pcts}</div></summary>'
             f'{stock_lists(i)}</details>')
 
@@ -756,10 +814,13 @@ def render(totals, sections, date_text, leaders=(), moves=None, base=None, file_
         f'<div class="tnum"><b class="c{CLS[k]}">{pct[k]:.1f}%</b>'
         f'<span>{k} ({totals[k]})</span></div>' for k in ORDER)
     options = "".join(f'<option value="{html.escape(t)}">' for t in sorted(set(page_tickers(sections))))
+    ds = deltas(sections, base)
+    when = baseline_when(base)
     body = ""
     for k in ORDER:
         items = sections[k]
-        cards = "".join(card(i, (moves or {}).get(i["name"])) for i in items) or '<div class="empty">None today</div>'
+        cards = "".join(card(i, (moves or {}).get(i["name"]), ds.get(i["name"]), when)
+                        for i in items) or '<div class="empty">None today</div>'
         body += (f'<h3 class="c{CLS[k]}">{k} · {len(items)}</h3>'
                  f'<div class="grid">{cards}</div>')
     return f"""<!DOCTYPE html>
@@ -785,7 +846,9 @@ def render(totals, sections, date_text, leaders=(), moves=None, base=None, file_
 Leading: 9 EMA above 21 EMA above 50 EMA. Lagging: 9 below 21 below 50. Everything else: Mediocre.<br>
 Bars show the share leading, mediocre and lagging. The largest share sets the label. Ties go to Mediocre.<br>
 Click an industry to see its stocks, best one-month return first.<br>
-▲ / ▼ mark industries that changed group since the last update. Type a ticker in the search box to jump to it.<br>
+▲ / ▼ mark industries that changed group since the last update.
+Rank #1 is the industry with the most stocks Leading. ▲8% next to the green % means
+8% more of its stocks are Leading than at the last update. Type a ticker in the search box to jump to it.<br>
 Click a stock to open its daily chart (2 years of prices from Yahoo Finance) with the
 <span style="color:#2962ff">9 EMA</span>, <span style="color:#f57c00">21 EMA</span> and
 <span style="color:#8e24aa">50 EMA</span>.<br>

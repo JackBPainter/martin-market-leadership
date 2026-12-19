@@ -776,3 +776,89 @@ def test_render_shows_industry_groups_in_order():
     assert block.index("<b>S1</b>") < block.index("<b>S2</b>")          # best 1M first inside
     assert "grouped by industry A–Z" in page
     assert "The 50 leading stocks" in page
+
+
+# ---------- rank and % Leading arrows ----------
+def mixed_sections(spec):
+    """spec: {industry: (leading, mediocre, lagging) stock counts}."""
+    stocks = []
+    for name, (l, m, g) in spec.items():
+        stocks += ([make(name, LEADING)] * l + [make(name, MEDIOCRE)] * m + [make(name, LAGGING)] * g)
+    return build.summarise(stocks)[1]
+
+
+def test_industry_stats_ranks_by_most_leading_then_least_lagging():
+    secs = mixed_sections({"Semis": (8, 2, 0), "Banks": (5, 5, 0), "Oil": (5, 0, 5), "Retail": (1, 1, 8)})
+    st = build.industry_stats(secs)
+    assert {n: s["rank"] for n, s in st.items()} == {"Semis": 1, "Banks": 2, "Oil": 3, "Retail": 4}
+    assert st["Semis"]["leading"] == 80.0 and st["Retail"]["leading"] == 10.0
+
+
+def test_deltas_count_places_and_percent():
+    secs = mixed_sections({"Semis": (8, 2, 0), "Banks": (5, 5, 0), "Oil": (5, 0, 5), "Fresh": (1, 1, 8)})
+    base = {"date": "2026-12-18", "stats": {
+        "Semis": {"rank": 4, "leading": 50.0},    # climbed 3 places, +30%
+        "Banks": {"rank": 2, "leading": 50.0},    # same place, same %
+        "Oil": {"rank": 1, "leading": 62.4}}}     # fell 2 places, -12.4% -> -12
+    d = build.deltas(secs, base)
+    assert d["Semis"] == {"rank": 1, "rank_change": 3, "leading_change": 30}
+    assert d["Banks"] == {"rank": 2, "rank_change": 0, "leading_change": 0}
+    assert d["Oil"] == {"rank": 3, "rank_change": -2, "leading_change": -12}
+    assert d["Fresh"] == {"rank": 4, "rank_change": None, "leading_change": None}   # new: no arrows
+
+
+def test_deltas_without_history_still_give_ranks():
+    secs = mixed_sections({"Semis": (8, 2, 0), "Banks": (5, 5, 0)})
+    for base in (None, {"date": "2026-12-18", "labels": {}}):        # none, or an old state file
+        d = build.deltas(secs, base)
+        assert d["Semis"] == {"rank": 1, "rank_change": None, "leading_change": None}
+
+
+def test_state_saves_stats_and_baseline_reads_them_back():
+    secs = mixed_sections({"Semis": (8, 2, 0), "Banks": (5, 5, 0)})
+    state = build.make_state(secs, "2026-12-18", None)
+    assert state["stats"]["Semis"] == {"rank": 1, "leading": 80.0}
+    base = build.baseline(json.loads(json.dumps(state)), "2026-12-19")   # as tomorrow reads it
+    assert base["stats"] == state["stats"] and base["date"] == "2026-12-18"
+    # a re-run later the same day keeps comparing with the 18th
+    again = build.make_state(secs, "2026-12-19", base)
+    assert build.baseline(again, "2026-12-19")["stats"] == state["stats"]
+
+
+def test_delta_arrow_text_and_colour():
+    up = build.delta_arrow(3, "", "places", "December 18")
+    assert 'class="delta up"' in up and ">▲3<" in up and 'title="Up 3 places since December 18"' in up
+    down = build.delta_arrow(-12, "%", "in stocks Leading", "December 18")
+    assert 'class="delta down"' in down and ">▼12%<" in down
+    assert build.delta_arrow(0, "", "places", "x") == "" and build.delta_arrow(None, "", "places", "x") == ""
+
+
+def test_render_shows_rank_without_arrow_and_percent_arrow():
+    secs = mixed_sections({"Semis": (8, 2, 0), "Banks": (5, 5, 0), "Oil": (5, 0, 5)})
+    base = {"date": "2026-12-18", "labels": {"Semis": LEADING, "Banks": MEDIOCRE, "Oil": MEDIOCRE},
+            "stats": {"Semis": {"rank": 3, "leading": 70.0}, "Banks": {"rank": 2, "leading": 50.0},
+                      "Oil": {"rank": 1, "leading": 70.0}}}
+    page = build.render({LEADING: 18, MEDIOCRE: 7, LAGGING: 5}, secs, "December 19, 2026",
+                        moves=build.changes(secs, base), base=base)
+    semis = page[page.index(">Semis<"):page.index("</summary>", page.index(">Semis<"))]
+    assert "Rank #1</span>" in semis and ">▲10%<" in semis     # no arrow after the rank
+    assert ">▲2<" not in semis and "places since" not in semis
+    banks = page[page.index(">Banks<"):page.index("</summary>", page.index(">Banks<"))]
+    assert "Rank #2" in banks and "delta" not in banks              # unchanged: no arrows
+    oil = page[page.index(">Oil<"):page.index("</summary>", page.index(">Oil<"))]
+    assert "Rank #3</span>" in oil and ">▼20%<" in oil and ">▼2<" not in oil
+
+
+def test_main_saves_stats_for_tomorrow(tmp_path, monkeypatch):
+    rows = [row(f"T{i}", 100, 1.0, ["Semis", "Banks"][i % 2]) for i in range(150)]
+    class Resp:
+        def raise_for_status(self): pass
+        def json(self): return {"data": rows}
+    monkeypatch.setattr(build.requests, "post", lambda *a, **k: Resp())
+    monkeypatch.setattr(build.yf, "download", lambda tickers, **k: trend_frame(tickers, lambda t: "up"))
+    monkeypatch.setattr(build, "OUTPUT", tmp_path / "index.html")
+    build.main()
+    state = json.loads((tmp_path / "state.json").read_text())
+    assert set(state["stats"]) == {"Semis", "Banks"}
+    assert sorted(s["rank"] for s in state["stats"].values()) == [1, 2]
+    assert "Rank #1" in (tmp_path / "index.html").read_text()
