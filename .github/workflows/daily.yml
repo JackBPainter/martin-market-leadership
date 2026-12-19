@@ -1,13 +1,23 @@
 name: Daily market leadership
 
 on:
+  # Main start: an outside timer (cron-job.org) asks GitHub to start this at
+  # 21:35 UTC on weekdays, sending source=timer. GitHub starts those within
+  # seconds. GitHub's own schedule below is only a backup - it can run hours late.
   schedule:
     - cron: "30 21 * * 1-5"   # 21:30 UTC, Mon-Fri (after the US close all year)
     - cron: "30 22 * * 1-5"   # backup: GitHub sometimes skips scheduled runs.
                               # GitHub can also start runs hours late, so EVERY
                               # scheduled run stops itself if an update already went
                               # out since the last US close (see backup_check.py).
-  workflow_dispatch:          # adds a "Run workflow" button for manual runs
+  workflow_dispatch:          # the "Run workflow" button, and the outside timer
+    inputs:
+      source:
+        description: "Leave as manual. (The outside timer sends 'timer'.)"
+        required: false
+        default: manual
+        type: choice
+        options: [manual, timer]
 
 permissions:
   contents: read
@@ -38,6 +48,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           SCHEDULE: ${{ github.event.schedule }}
+          SOURCE: ${{ inputs.source }}
 
   build:
     needs: check

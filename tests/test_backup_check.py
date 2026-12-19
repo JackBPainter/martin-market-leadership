@@ -157,3 +157,45 @@ def test_workflow_has_main_and_backup_times_and_waits_in_line():
     assert jobs["discord"]["needs"] == "deploy"                # -> no Discord post
     step = next(s for s in jobs["check"]["steps"] if s.get("id") == "check")
     assert step["env"]["SCHEDULE"] == "${{ github.event.schedule }}"
+
+
+# ---------- the outside timer (cron-job.org sends source=timer) ----------
+def test_timer_run_goes_ahead_when_nothing_posted_yet():
+    assert not bc.should_skip("workflow_dispatch", [], at("2026-12-18 21:35"), source="timer")
+
+
+def test_timer_run_skips_if_already_posted_this_market_day():
+    runs = [run("2026-12-18T21:31:00Z")]          # GitHub's schedule happened to be on time
+    assert bc.should_skip("workflow_dispatch", runs, at("2026-12-18 21:36"), source="timer")
+
+
+def test_late_github_run_skips_after_the_timer_posted():
+    runs = [run("2026-12-18T21:35:02Z")]          # the timer's run
+    assert bc.should_skip("schedule", runs, at("2026-12-19 01:51"))
+
+
+def test_manual_click_still_always_posts():
+    runs = [run("2026-12-18T21:35:02Z")]
+    for source in ("manual", "", None):
+        assert not bc.should_skip("workflow_dispatch", runs, at("2026-12-18 22:00"), source=source or "")
+
+
+def test_main_reads_source_from_the_workflow(tmp_path, monkeypatch):
+    out = tmp_path / "out"
+    monkeypatch.setenv("GITHUB_OUTPUT", str(out))
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "workflow_dispatch")
+    monkeypatch.setenv("SOURCE", "timer")
+    monkeypatch.setenv("GITHUB_REPOSITORY", "me/repo")
+    monkeypatch.setenv("GITHUB_TOKEN", "x")
+    monkeypatch.setattr(bc, "recent_runs", lambda repo, token: [run("2026-12-18T21:31:00Z")])
+    assert bc.main(now=at("2026-12-18 21:36")) is True
+    assert out.read_text() == "skip=true\n"
+
+
+def test_workflow_accepts_the_timer_input():
+    wf = yaml.safe_load((ROOT / ".github/workflows/daily.yml").read_text())
+    source = wf[True]["workflow_dispatch"]["inputs"]["source"]
+    assert source["default"] == "manual"                      # the button posts as before
+    assert source["options"] == ["manual", "timer"]
+    step = next(s for s in wf["jobs"]["check"]["steps"] if s.get("id") == "check")
+    assert step["env"]["SOURCE"] == "${{ inputs.source }}"
