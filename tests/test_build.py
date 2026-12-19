@@ -801,23 +801,24 @@ def test_deltas_count_places_and_percent():
         "Banks": {"rank": 2, "leading": 50.0},    # same place, same %
         "Oil": {"rank": 1, "leading": 62.4}}}     # fell 2 places, -12.4% -> -12
     d = build.deltas(secs, base)
-    assert d["Semis"] == {"rank": 1, "rank_change": 3, "leading_change": 30}
-    assert d["Banks"] == {"rank": 2, "rank_change": 0, "leading_change": 0}
-    assert d["Oil"] == {"rank": 3, "rank_change": -2, "leading_change": -12}
-    assert d["Fresh"] == {"rank": 4, "rank_change": None, "leading_change": None}   # new: no arrows
+    pick = lambda x: {k: x[k] for k in ("rank", "rank_change", "leading_change")}
+    assert pick(d["Semis"]) == {"rank": 1, "rank_change": 3, "leading_change": 30}
+    assert pick(d["Banks"]) == {"rank": 2, "rank_change": 0, "leading_change": 0}
+    assert pick(d["Oil"]) == {"rank": 3, "rank_change": -2, "leading_change": -12}
+    assert pick(d["Fresh"]) == {"rank": 4, "rank_change": None, "leading_change": None}   # new: no arrows
 
 
 def test_deltas_without_history_still_give_ranks():
     secs = mixed_sections({"Semis": (8, 2, 0), "Banks": (5, 5, 0)})
     for base in (None, {"date": "2026-12-18", "labels": {}}):        # none, or an old state file
         d = build.deltas(secs, base)
-        assert d["Semis"] == {"rank": 1, "rank_change": None, "leading_change": None}
+        assert d["Semis"] == {"rank": 1, "rank_change": None, "leading_change": None, "pos_change": None}
 
 
 def test_state_saves_stats_and_baseline_reads_them_back():
     secs = mixed_sections({"Semis": (8, 2, 0), "Banks": (5, 5, 0)})
     state = build.make_state(secs, "2026-12-18", None)
-    assert state["stats"]["Semis"] == {"rank": 1, "leading": 80.0}
+    assert state["stats"]["Semis"] == {"rank": 1, "leading": 80.0, "group": LEADING, "pos": 1}
     base = build.baseline(json.loads(json.dumps(state)), "2026-12-19")   # as tomorrow reads it
     assert base["stats"] == state["stats"] and base["date"] == "2026-12-18"
     # a re-run later the same day keeps comparing with the 18th
@@ -862,3 +863,51 @@ def test_main_saves_stats_for_tomorrow(tmp_path, monkeypatch):
     assert set(state["stats"]) == {"Semis", "Banks"}
     assert sorted(s["rank"] for s in state["stats"].values()) == [1, 2]
     assert "Rank #1" in (tmp_path / "index.html").read_text()
+
+
+
+# ---------- arrows for moves inside the same group ----------
+def test_stats_record_group_and_place_on_the_page():
+    secs = mixed_sections({"Semis": (8, 2, 0), "Banks": (6, 4, 0), "Oil": (1, 2, 7), "Retail": (2, 1, 7)})
+    st = build.industry_stats(secs)
+    assert (st["Semis"]["group"], st["Semis"]["pos"]) == (LEADING, 1)
+    assert (st["Banks"]["group"], st["Banks"]["pos"]) == (LEADING, 2)
+    # both 70% Lagging, so the page lists them by name: Oil 1st, Retail 2nd
+    assert (st["Oil"]["group"], st["Oil"]["pos"]) == (LAGGING, 1)
+    assert (st["Retail"]["group"], st["Retail"]["pos"]) == (LAGGING, 2)
+
+
+def test_pos_change_counts_places_within_the_same_group_only():
+    secs = mixed_sections({"Semis": (8, 2, 0), "Banks": (7, 3, 0), "Media": (6, 4, 0), "Oil": (1, 2, 7)})
+    base = {"date": "2026-12-18", "stats": {
+        "Semis": {"rank": 3, "leading": 60.0, "group": LEADING, "pos": 3},   # 3rd -> 1st: up 2
+        "Banks": {"rank": 1, "leading": 70.0, "group": LEADING, "pos": 1},   # 1st -> 2nd: down 1
+        "Media": {"rank": 2, "leading": 60.0, "group": MEDIOCRE, "pos": 1},  # changed group: no count
+        "Oil": {"rank": 4, "leading": 10.0, "group": LAGGING, "pos": 1}}}    # same place: 0
+    d = build.deltas(secs, base)
+    assert d["Semis"]["pos_change"] == 2
+    assert d["Banks"]["pos_change"] == -1
+    assert d["Media"]["pos_change"] is None
+    assert d["Oil"]["pos_change"] == 0
+
+
+def test_older_state_without_places_gives_no_place_arrows():
+    secs = mixed_sections({"Semis": (8, 2, 0)})
+    base = {"date": "2026-12-18", "stats": {"Semis": {"rank": 1, "leading": 70.0}}}   # from before this change
+    assert build.deltas(secs, base)["Semis"]["pos_change"] is None
+
+
+def test_card_shows_place_arrow_next_to_name_but_not_for_group_changes():
+    secs = mixed_sections({"Semis": (8, 2, 0), "Banks": (7, 3, 0), "Media": (6, 4, 0)})
+    base = {"date": "2026-12-18",
+            "labels": {"Semis": LEADING, "Banks": LEADING, "Media": MEDIOCRE},
+            "stats": {"Semis": {"rank": 3, "leading": 60.0, "group": LEADING, "pos": 3},
+                      "Banks": {"rank": 1, "leading": 70.0, "group": LEADING, "pos": 1},
+                      "Media": {"rank": 2, "leading": 60.0, "group": MEDIOCRE, "pos": 1}}}
+    page = build.render({LEADING: 21, MEDIOCRE: 9, LAGGING: 0}, secs, "December 19, 2026",
+                        moves=build.changes(secs, base), base=base)
+    name_line = lambda n: page[page.index(f">{n}<"):page.index('<span class="chev">', page.index(f">{n}<"))]
+    assert ">▲2<" in name_line("Semis") and 'title="Up 2 places in Leading since December 18"' in name_line("Semis")
+    assert ">▼1<" in name_line("Banks") and "Down 1 place in Leading" in name_line("Banks")
+    assert "up from Mediocre" in name_line("Media") and "delta" not in name_line("Media")
+    assert "Rank #1</span>" in page          # still no arrow after the rank

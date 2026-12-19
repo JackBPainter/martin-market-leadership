@@ -289,32 +289,43 @@ def industry_labels(sections):
 
 
 def industry_stats(sections):
-    """{industry: {"rank": 1.., "leading": % of its stocks Leading}} for every
-    industry on the page. Rank 1 = strongest: highest % Leading, then lowest
-    % Lagging, then name (so ties always come out the same way)."""
+    """{industry: {"rank", "leading", "group", "pos"}} for every industry on the page.
+    rank: 1 = strongest overall - highest % Leading, then lowest % Lagging,
+          then name (so ties always come out the same way).
+    leading: % of its stocks Leading.
+    group, pos: its group (Leading / Mediocre / Lagging) and its place in that
+          group's list as the page shows it (1 = first card)."""
     items = [i for k in ORDER for i in sections[k]]
     items.sort(key=lambda i: (-i["pct"][LEADING], i["pct"][LAGGING], i["name"]))
-    return {i["name"]: {"rank": n, "leading": round(i["pct"][LEADING], 1)}
-            for n, i in enumerate(items, 1)}
+    out = {i["name"]: {"rank": n, "leading": round(i["pct"][LEADING], 1)}
+           for n, i in enumerate(items, 1)}
+    for k in ORDER:
+        for pos, i in enumerate(sections[k], 1):
+            out[i["name"]].update(group=k, pos=pos)
+    return out
 
 
 def deltas(sections, base):
-    """{industry: {"rank", "rank_change", "leading_change"}}.
-    rank_change: places climbed since the baseline (+3 = up 3, -2 = down 2).
+    """{industry: {"rank", "rank_change", "leading_change", "pos_change"}}.
+    rank_change: places climbed overall since the baseline (+3 = up 3, -2 = down 2).
     leading_change: change in % Leading, whole numbers (+8 = 8% more Leading).
-    Both are None when there is nothing to compare with (first day, or an
-    industry that wasn't on the page then)."""
+    pos_change: places climbed inside its group's list, only when it is in the
+          same group as before (a group change gets the "up from" tag instead).
+    Each is None when there is nothing to compare with (first day, an older
+    state file, or an industry that wasn't on the page then)."""
     now = industry_stats(sections)
     old = (base or {}).get("stats") or {}
     out = {}
     for name, st in now.items():
         before = old.get(name) if isinstance(old.get(name), dict) else None
-        rc = lc = None
+        rc = lc = pc = None
         if before and isinstance(before.get("rank"), int):
             rc = before["rank"] - st["rank"]
         if before and isinstance(before.get("leading"), (int, float)):
             lc = round(st["leading"] - before["leading"])
-        out[name] = {"rank": st["rank"], "rank_change": rc, "leading_change": lc}
+        if before and before.get("group") == st["group"] and isinstance(before.get("pos"), int):
+            pc = before["pos"] - st["pos"]
+        out[name] = {"rank": st["rank"], "rank_change": rc, "leading_change": lc, "pos_change": pc}
     return out
 
 
@@ -668,8 +679,11 @@ def card(i, move=None, delta=None, when="the last update"):
         f'<span><span class="dot {CLS[k]}"></span>{round(i["pct"][k])}%'
         f'{lead_arrow if k == LEADING else ""}</span>' for k in ORDER)
     rank = f' · Rank #{d["rank"]}' if d.get("rank") else ""
+    places = abs(d.get("pos_change") or 0)
+    pos_arrow = "" if move else delta_arrow(
+        d.get("pos_change"), "", f'{"place" if places == 1 else "places"} in {i.get("label", "its group")}', when)
     return (f'<details class="card"><summary>'
-            f'<div class="name">{html.escape(i["name"])}{move_badge(move)}<span class="chev">▶</span></div>'
+            f'<div class="name">{html.escape(i["name"])}{move_badge(move)}{pos_arrow}<span class="chev">▶</span></div>'
             f'<div class="meta"><span>{i["n"]} stocks{rank}</span><span>{m_txt}</span></div>'
             f'{bar(i["pct"])}<div class="pcts">{pcts}</div></summary>'
             f'{stock_lists(i)}</details>')
@@ -847,6 +861,7 @@ Leading: 9 EMA above 21 EMA above 50 EMA. Lagging: 9 below 21 below 50. Everythi
 Bars show the share leading, mediocre and lagging. The largest share sets the label. Ties go to Mediocre.<br>
 Click an industry to see its stocks, best one-month return first.<br>
 ▲ / ▼ mark industries that changed group since the last update.
+▲2 / ▼2 next to a name: moved up / down 2 places within the same group.
 Rank #1 is the industry with the most stocks Leading. ▲8% next to the green % means
 8% more of its stocks are Leading than at the last update. Type a ticker in the search box to jump to it.<br>
 Click a stock to open its daily chart (2 years of prices from Yahoo Finance) with the
