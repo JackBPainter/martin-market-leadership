@@ -142,7 +142,7 @@ def test_main_stops_if_the_page_was_not_built(monkeypatch, tmp_path, posts):
 
 
 # ---------- real screenshots (need Playwright and a browser) ----------
-def fake_page(path, leaders_on_top=False):
+def fake_page(path, leaders_on_top=False, rrg=None):
     """A page made by build.render with made-up stocks, like a real daily build.
     Top leaders sit at the bottom of the page; leaders_on_top moves them back up."""
     def item(name, k):
@@ -154,7 +154,7 @@ def fake_page(path, leaders_on_top=False):
     leaders = [{"symbol": f"NYSE:T{n}", "industry": f"Test Industry {n % 10}", "Perf.1M": 50 - n}
                for n in range(build.TOP_LEADERS)]        # a full list, spread over 10 industries
     page = build.render({LEADING: 500, MEDIOCRE: 300, LAGGING: 700}, sections,
-                        "December 13, 2026", leaders)
+                        "December 13, 2026", leaders, rrg=rrg)
     if leaders_on_top:
         start = page.index('<div class="ihead"><h2>Top leaders')
         # last row's </div>, then its industry group's </div>, then the list's </div>
@@ -224,3 +224,25 @@ def test_workflow_posts_after_deploy_and_only_with_the_secret():
     steps = job.split("      - ")[1:]
     assert steps[0].count("env.DISCORD_WEBHOOK_URL == ''") == 1
     assert all("env.DISCORD_WEBHOOK_URL != ''" in s for s in steps[1:])
+
+
+def test_rotation_map_gets_its_own_picture(tmp_path):
+    exe = browser_path()
+    from test_rotation import demo_data
+    page = fake_page(tmp_path / "site" / "index.html", rrg=demo_data())
+    files = dp.take_screenshots(page, tmp_path / "shots", executable_path=exe)
+    assert [f.name for f in files] == [dp.TOP_NAME, dp.ROTATION_NAME, dp.LEADERS_NAME]
+    w, h = png_size(files[1])
+    # just the map card (narrower than the page, about 700px tall at 1x), not the whole page
+    assert 1600 < w <= dp.WIDTH * 2 and 1000 < h < 1800
+    w2, h2 = png_size(files[2])
+    assert w2 == dp.WIDTH * 2 and 200 < h2 < 1400            # leaders picture unchanged
+
+
+def test_broken_rotation_map_is_skipped_not_fatal(tmp_path):
+    exe = browser_path()
+    path = fake_page(tmp_path / "site" / "index.html")
+    html = path.read_text().replace("<footer>", '<rotation-map data-src="nope"></rotation-map><footer>')
+    path.write_text(html)
+    files = dp.take_screenshots(path, tmp_path / "shots", executable_path=exe)
+    assert [f.name for f in files] == [dp.TOP_NAME, dp.LEADERS_NAME]
