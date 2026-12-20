@@ -3,7 +3,8 @@
 Runs after the daily build has published the page. It opens site/index.html
 in a headless browser, takes a picture of the top of the page (what a
 desktop browser shows before scrolling) and sends it to a Discord webhook.
-If the Top leaders list is further down, it gets a second picture of its own.
+If the Top leaders list is further down, it gets a picture of its own,
+and so does the Sector Rotation Map when the page has one.
 
 The webhook link is a secret: it comes from the DISCORD_WEBHOOK_URL
 environment variable (a GitHub Actions secret) and is never printed.
@@ -24,9 +25,11 @@ PAGE = Path("site/index.html")
 SHOT_DIR = Path("discord-shots")
 TOP_NAME = "market-leadership-top.png"
 LEADERS_NAME = "top-leaders.png"
+ROTATION_NAME = "sector-rotation.png"
 WIDTH, HEIGHT = 1180, 1000   # the top of the page, as a desktop browser shows it
 THEME = "dark"               # Discord is mostly dark, so the picture matches
-HIDE_CSS = ".tools{visibility:hidden}"   # the search box and theme button mean nothing in a picture
+# The search box, theme button and the map's buttons and slider mean nothing in a picture.
+HIDE_CSS = ".tools,.rrg-tfs,.rrg-help,.rrg-play,.rrg-slider{visibility:hidden}"
 
 WEBHOOK_PREFIXES = ("https://discord.com/api/webhooks/",
                     "https://discordapp.com/api/webhooks/",
@@ -60,8 +63,9 @@ LEADERS_BOX_JS = """() => {
 
 
 def take_screenshots(page_path=PAGE, out_dir=SHOT_DIR, executable_path=None):
-    """Save the top of the page, plus the Top leaders list when it is lower down.
-    Returns the saved files, top of the page first."""
+    """Save the top of the page, the Sector Rotation Map (when the page has one)
+    and the Top leaders list when it is lower down.
+    Returns the saved files in that order."""
     from playwright.sync_api import sync_playwright   # only needed here
 
     out_dir = Path(out_dir)
@@ -75,12 +79,22 @@ def take_screenshots(page_path=PAGE, out_dir=SHOT_DIR, executable_path=None):
         page.goto(Path(page_path).resolve().as_uri())
         page.add_style_tag(content=HIDE_CSS)
         page.screenshot(path=str(saved[0]))   # just what fits on screen, not the whole page
+        if page.locator("rotation-map").count():
+            card = page.locator("rotation-map .rrg")
+            try:
+                card.locator(".rrg-s").first.wait_for(timeout=10_000)   # drawn, at the latest session
+                saved.append(out_dir / ROTATION_NAME)
+                card.screenshot(path=str(saved[-1]))
+            except Exception as e:                        # noqa: BLE001
+                print(f"No rotation map picture today ({type(e).__name__}).")
+                if saved[-1].name == ROTATION_NAME:
+                    saved.pop()
         box = page.evaluate(LEADERS_BOX_JS)
         if box and box["bottom"] > HEIGHT:     # not (fully) in the first picture
             top = max(box["top"] - 20, 0)
             clip = {"x": 0, "y": top, "width": WIDTH, "height": box["bottom"] + 24 - top}
             saved.append(out_dir / LEADERS_NAME)
-            page.screenshot(path=str(saved[1]), full_page=True, clip=clip)
+            page.screenshot(path=str(saved[-1]), full_page=True, clip=clip)
         browser.close()
     return saved
 
