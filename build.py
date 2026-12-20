@@ -20,6 +20,8 @@ import pandas as pd
 import requests
 import yfinance as yf
 
+import rotation
+
 # ---------- Settings you can change ----------
 MIN_MARKET_CAP = 2_000_000_000      # $2B and up
 MIN_PRICE = 5                       # $5 and up
@@ -820,7 +822,7 @@ document.addEventListener('keydown',function(e){
 """
 
 
-def render(totals, sections, date_text, leaders=(), moves=None, base=None, file_date=""):
+def render(totals, sections, date_text, leaders=(), moves=None, base=None, file_date="", rrg=None):
     total = sum(totals.values()) or 1
     pct = {k: totals[k] / total * 100 for k in ORDER}
     n_ind = sum(len(v) for v in sections.values())
@@ -855,6 +857,7 @@ def render(totals, sections, date_text, leaders=(), moves=None, base=None, file_
 <span class="note">{MIN_STOCKS_PER_INDUSTRY}+ stocks · Strongest leaders / weakest laggards</span></div>
 {since_line(moves or dict(), base)}
 {body}
+{rotation.section(rrg)}
 {leaders_section(leaders, file_date)}
 <footer><div>Ranked the way Martin Luk ranks stocks, by how the 9, 21 and 50 day EMAs line up.<br>
 Leading: 9 EMA above 21 EMA above 50 EMA. Lagging: 9 below 21 below 50. Everything else: Mediocre.<br>
@@ -869,7 +872,7 @@ Click a stock to open its daily chart (2 years of prices from Yahoo Finance) wit
 <span style="color:#8e24aa">50 EMA</span>.<br>
 Pick a chart theme from the Theme menu in the chart window. Every theme except "Match page" also shades the gap between the 9 and 21 EMA and draws a thick 200 EMA.<br>
 1M is the median one-month return. Each stock counts equally. Small groups can be sensitive to individual stocks.</div>
-<div>Source / TradingView · Charts / Yahoo Finance, Vela by LuxAlgo</div></footer>
+<div>Source / TradingView · Charts and rotation map / Yahoo Finance, Vela by LuxAlgo</div></footer>
 </div>{MODAL}
 <script>var VELA_URL={json.dumps(VELA_URL)},VELA_SRI={json.dumps(VELA_SRI)},CHART_DIR={json.dumps(CHART_DIR)},CHART_MAS={json.dumps(CHART_MAS)},CHART_THEMES={json.dumps(CHART_THEMES)},DEFAULT_CHART_THEME={json.dumps(DEFAULT_CHART_THEME)};{THEME_JS}{JS}</script>
 </body></html>"""
@@ -891,8 +894,11 @@ def main():
     today, date_text = now.strftime("%Y-%m-%d"), now.strftime("%B %-d, %Y")
     base = baseline(fetch_prev_state(os.environ.get("SITE_URL")), today)
     moves = changes(sections, base)
+    rrg = rotation.build_data(os.environ.get("SITE_URL"), now)
     OUTPUT.parent.mkdir(parents=True, exist_ok=True)
-    OUTPUT.write_text(render(totals, sections, date_text, leaders, moves, base, today), encoding="utf-8")
+    OUTPUT.write_text(render(totals, sections, date_text, leaders, moves, base, today, rrg), encoding="utf-8")
+    if rrg:
+        (OUTPUT.parent / rotation.ROTATION_FILE).write_text(json.dumps(rrg, separators=(",", ":")))
     (OUTPUT.parent / LEADERS_FILE).write_text(leaders_watchlist(leaders), encoding="utf-8")
     (OUTPUT.parent / STATE_FILE).write_text(json.dumps(make_state(sections, today, base)))
     print(f"Wrote {OUTPUT}: {sum(totals.values())} stocks, totals {json.dumps(totals)}")
