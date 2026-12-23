@@ -34,6 +34,9 @@ CHART_PERIOD = "2y"                 # daily history per chart (2 years, so the 2
 CHART_BATCH = 100                   # tickers per yFinance download
 STATE_FILE = "state.json"           # today's industry labels, ranks and % Leading, read back tomorrow
 LEADERS_FILE = "top-leaders.txt"    # Top leaders as a TradingView watchlist, for the Export button
+NEAR_FILE = "near-50sma-leaders.txt"   # the "near the 50 SMA" list, same format
+SMA_LEN, ATR_LEN = 50, 14           # 50-day SMA, 14-day ATR (Wilder, like TradingView)
+MAX_ATR_ABOVE = 2.0                 # near list: close at most 2 ATR above the 50 SMA
 EMA_FAST, EMA_MID, EMA_SLOW = 9, 21, 50   # Martin Luk's three EMAs
 # ---------------------------------------------
 
@@ -192,17 +195,37 @@ def ema(values, length):
     return e
 
 
+def atr(bars, length=ATR_LEN):
+    """Latest Average True Range, Wilder-smoothed and seeded with a simple
+    average of the first `length` true ranges - TradingView's ta.atr.
+    bars are [time, open, high, low, close, volume]. None if too short."""
+    if len(bars) < length:
+        return None
+    trs = [bars[0][2] - bars[0][3]]
+    for prev, b in zip(bars, bars[1:]):
+        trs.append(max(b[2] - b[3], abs(b[2] - prev[4]), abs(b[3] - prev[4])))
+    a = sum(trs[:length]) / length
+    for tr in trs[length:]:
+        a = (a * (length - 1) + tr) / length
+    return a
+
+
 def add_emas(stocks, charts):
     """Give each stock its 9/21/50 EMA from its Yahoo daily closes.
     Stocks with no Yahoo data or under 50 days of history are left out."""
     ranked = []
     for s in stocks:
-        closes = [b[4] for b in charts.get(ticker(s["symbol"]), [])]
+        bars = charts.get(ticker(s["symbol"]), [])
+        closes = [b[4] for b in bars]
         values = [ema(closes, n) for n in (EMA_FAST, EMA_MID, EMA_SLOW)]
         if None in values:
             continue
         s["EMA_FAST"], s["EMA_MID"], s["EMA_SLOW"] = values
         s["last_close"] = closes[-1]          # the same close the EMAs end on
+        s["SMA_50"] = sum(closes[-SMA_LEN:]) / SMA_LEN
+        s["ATR_14"] = atr(bars)
+        # How far the close sits above the 50 SMA, counted in ATRs (negative = below)
+        s["atr_above_sma"] = ((closes[-1] - s["SMA_50"]) / s["ATR_14"]) if s["ATR_14"] else None
         ranked.append(s)
     return ranked
 
@@ -271,6 +294,16 @@ def top_leaders(stocks, n=TOP_LEADERS):
     (9 / 21 / 50) make the list, so it can hold fewer than n on a weak day.
     Call after summarise(), which gives each stock its class."""
     leaders = [s for s in stocks if s.get("class") == LEADING and above_all_emas(s)]
+    return sorted(leaders, key=perf_sort_key)[:n]
+
+
+def near_sma_leaders(stocks, n=TOP_LEADERS, max_atr=None):
+    """Like top_leaders, but only stocks whose close is no more than max_atr
+    ATRs above their 50-day SMA - leaders that are not stretched.
+    Call after add_emas() and summarise()."""
+    max_atr = MAX_ATR_ABOVE if max_atr is None else max_atr
+    leaders = [s for s in stocks if s.get("class") == LEADING and above_all_emas(s)
+               and s.get("atr_above_sma") is not None and s["atr_above_sma"] <= max_atr]
     return sorted(leaders, key=perf_sort_key)[:n]
 
 
@@ -469,9 +502,9 @@ def write_charts(charts, folder):
         (folder / chart_file(t)).write_text(json.dumps(bars, separators=(",", ":")))
 
 
-def page_tickers(sections, leaders=()):
+def page_tickers(sections, leaders=(), near=()):
     return [ticker(s["symbol"]) for items in sections.values() for i in items
-            for k in ORDER for s in i["stocks"][k]] + [ticker(s["symbol"]) for s in leaders]
+            for k in ORDER for s in i["stocks"][k]] + [ticker(s["symbol"]) for s in [*leaders, *near]]
 
 
 # ---------------- HTML ----------------
@@ -550,6 +583,8 @@ padding:4px 12px;font-size:13px;width:150px}
 .since{color:var(--muted);font-size:14px;margin-top:8px}
 .leaders{columns:4;column-gap:28px;margin-top:10px}
 .lgroup{padding-bottom:14px}
+.leaders.near .srow>span{display:flex;gap:10px;align-items:baseline}
+.atrx{color:var(--fg);font-size:13px;font-weight:600;white-space:nowrap}
 .leaders .srow{break-inside:avoid}
 .lgroup h4{break-after:avoid;margin:0 0 2px;font-size:13px;font-weight:600;color:var(--muted);
 padding-bottom:4px;border-bottom:1px solid var(--line)}
@@ -602,9 +637,13 @@ def move_badge(move):
     return f'<span class="move {direction}" title="Changed since the last update">{html.escape(text)}</span>'
 
 
-def leader_row(s):
+def leader_row(s, show_atr=False):
     p = s.get("Perf.1M")
     p_txt = '<span class="none">1M n/a</span>' if p is None else f"1M {p:+.2f}%"
+    a = s.get("atr_above_sma")
+    if show_atr and a is not None:
+        p_txt = (f'<span class="atrx" title="{a:.1f} ATR above the 50-day SMA">{a:.1f}× ATR</span>'
+                 f'<span class="p1m">{p_txt}</span>')
     t = ticker(s.get("symbol", "?"))
     return (f'<div class="srow" role="button" tabindex="0" title="Open daily chart" '
             f'data-t="{html.escape(t)}" data-f="{html.escape(chart_file(t))}">'
@@ -619,23 +658,37 @@ def leaders_watchlist(leaders):
     return ",".join(s["symbol"] for s in ordered if s.get("symbol")) + "\n"
 
 
-def leaders_section(leaders, file_date=""):
+def leaders_section(leaders, file_date="", near=False):
+    """Top leaders, or (near=True) the leaders within 2 ATR of their 50 SMA."""
     if not leaders:
+        if near:
+            return ('<div class="ihead" id="near"><h2>Leaders near the 50&nbsp;SMA&nbsp;· 0</h2></div>'
+                    f'<div class="empty">No leader is within {MAX_ATR_ABOVE:g} ATR of its 50-day SMA today.</div>')
         return ""
     groups = "".join(
         f'<div class="lgroup"><h4>{html.escape(name)} · {len(group)}</h4>'
-        + "".join(leader_row(s) for s in group) + "</div>"
+        + "".join(leader_row(s, near) for s in group) + "</div>"
         for name, group in leaders_by_industry(leaders))
-    name = f"top-leaders-{file_date}.txt" if file_date else LEADERS_FILE
+    file = NEAR_FILE if near else LEADERS_FILE
+    stem = file.rsplit(".", 1)[0]
+    name = f"{stem}-{file_date}.txt" if file_date else file
     # .tools is hidden in the Discord screenshot, so the button stays out of the picture
-    export = (f'<span class="tools"><a class="export" href="{LEADERS_FILE}" '
+    export = (f'<span class="tools"><a class="export" href="{file}" '
               f'download="{html.escape(name)}" title="Download as a TradingView watchlist (use Import list in TradingView)">'
               f'⬇ Export to TradingView</a></span>')
-    return (f'<div class="ihead"><h2>Top leaders · {len(leaders)}</h2>'
-            f'<span class="lnote"><span class="note">The {TOP_LEADERS} leading stocks above the 9, 21 and 50 EMA '
-            f'with the best one-month return · grouped by industry A–Z</span>'
+    if near:
+        head = f'<div class="ihead" id="near"><h2>Leaders near the 50&nbsp;SMA&nbsp;· {len(leaders)}</h2>'
+        note = (f'Up to {TOP_LEADERS} leading stocks above the 9, 21 and 50 EMA and no more than '
+                f'{MAX_ATR_ABOVE:g} ATR ({ATR_LEN}-day) above the {SMA_LEN}-day SMA '
+                f'(“1.4× ATR” = how far above; negative = just below), '
+                f'best one-month return · grouped by industry A–Z')
+    else:
+        head = f'<div class="ihead"><h2>Top leaders · {len(leaders)}</h2>'
+        note = (f'The {TOP_LEADERS} leading stocks above the 9, 21 and 50 EMA '
+                f'with the best one-month return · grouped by industry A–Z')
+    return (f'{head}<span class="lnote"><span class="note">{note}</span>'
             f'{export}</span></div>'
-            f'<div class="leaders">{groups}</div>')
+            f'<div class="leaders{" near" if near else ""}">{groups}</div>')
 
 
 def baseline_when(base):
@@ -822,14 +875,15 @@ document.addEventListener('keydown',function(e){
 """
 
 
-def render(totals, sections, date_text, leaders=(), moves=None, base=None, file_date="", rrg=None):
+def render(totals, sections, date_text, leaders=(), moves=None, base=None, file_date="", rrg=None,
+           near=None):
     total = sum(totals.values()) or 1
     pct = {k: totals[k] / total * 100 for k in ORDER}
     n_ind = sum(len(v) for v in sections.values())
     tnums = "".join(
         f'<div class="tnum"><b class="c{CLS[k]}">{pct[k]:.1f}%</b>'
         f'<span>{k} ({totals[k]})</span></div>' for k in ORDER)
-    options = "".join(f'<option value="{html.escape(t)}">' for t in sorted(set(page_tickers(sections))))
+    options = "".join(f'<option value="{html.escape(t)}">' for t in sorted(set(page_tickers(sections, leaders, near or ()))))
     ds = deltas(sections, base)
     when = baseline_when(base)
     body = ""
@@ -859,6 +913,7 @@ def render(totals, sections, date_text, leaders=(), moves=None, base=None, file_
 {body}
 {rotation.section(rrg)}
 {leaders_section(leaders, file_date)}
+{"" if near is None else leaders_section(near, file_date, near=True)}
 <footer><div>Ranked the way Martin Luk ranks stocks, by how the 9, 21 and 50 day EMAs line up.<br>
 Leading: 9 EMA above 21 EMA above 50 EMA. Lagging: 9 below 21 below 50. Everything else: Mediocre.<br>
 Bars show the share leading, mediocre and lagging. The largest share sets the label. Ties go to Mediocre.<br>
@@ -871,6 +926,8 @@ Click a stock to open its daily chart (2 years of prices from Yahoo Finance) wit
 <span style="color:#2962ff">9 EMA</span>, <span style="color:#f57c00">21 EMA</span> and
 <span style="color:#8e24aa">50 EMA</span>.<br>
 Pick a chart theme from the Theme menu in the chart window. Every theme except "Match page" also shades the gap between the 9 and 21 EMA and draws a thick 200 EMA.<br>
+Leaders near the 50 SMA: the same kind of list, keeping only stocks whose close is no more than
+{MAX_ATR_ABOVE:g} ATR ({ATR_LEN}-day, Wilder) above their {SMA_LEN}-day SMA, so they are not stretched. "1.4× ATR" is how far above.<br>
 1M is the median one-month return. Each stock counts equally. Small groups can be sensitive to individual stocks.</div>
 <div>Source / TradingView · Charts and rotation map / Yahoo Finance, Vela by LuxAlgo</div></footer>
 </div>{MODAL}
@@ -890,19 +947,23 @@ def main():
         sys.exit(f"Only {len(ranked)} stocks could be ranked - Yahoo may be down, not publishing.")
     totals, sections = summarise(ranked)
     leaders = top_leaders(ranked)
+    near = near_sma_leaders(ranked)
     now = datetime.now(timezone.utc)
     today, date_text = now.strftime("%Y-%m-%d"), now.strftime("%B %-d, %Y")
     base = baseline(fetch_prev_state(os.environ.get("SITE_URL")), today)
     moves = changes(sections, base)
     rrg = rotation.build_data(os.environ.get("SITE_URL"), now)
     OUTPUT.parent.mkdir(parents=True, exist_ok=True)
-    OUTPUT.write_text(render(totals, sections, date_text, leaders, moves, base, today, rrg), encoding="utf-8")
+    OUTPUT.write_text(render(totals, sections, date_text, leaders, moves, base, today, rrg, near),
+                      encoding="utf-8")
     if rrg:
         (OUTPUT.parent / rotation.ROTATION_FILE).write_text(json.dumps(rrg, separators=(",", ":")))
     (OUTPUT.parent / LEADERS_FILE).write_text(leaders_watchlist(leaders), encoding="utf-8")
+    (OUTPUT.parent / NEAR_FILE).write_text(leaders_watchlist(near), encoding="utf-8")
+    print(f"{len(near)} leaders within {MAX_ATR_ABOVE:g} ATR of their 50 SMA")
     (OUTPUT.parent / STATE_FILE).write_text(json.dumps(make_state(sections, today, base)))
     print(f"Wrote {OUTPUT}: {sum(totals.values())} stocks, totals {json.dumps(totals)}")
-    shown = set(page_tickers(sections, leaders))
+    shown = set(page_tickers(sections, leaders, near))
     write_charts({t: b for t, b in charts.items() if t in shown}, OUTPUT.parent / CHART_DIR)
     print(f"Wrote daily charts for {len(shown)} stocks")
 
