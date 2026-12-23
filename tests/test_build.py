@@ -553,7 +553,7 @@ def test_main_writes_charts_for_top_leaders_too(tmp_path, monkeypatch):
     monkeypatch.setattr(build, "OUTPUT", tmp_path / "index.html")
     build.main()
     page = (tmp_path / "index.html").read_text()
-    assert '<h4>Tiny · 1</h4><div class="srow"' in page and "<b>SOLO</b>" in page
+    assert '<h4>Tiny · 1</h4><div class="srow lrow' in page and "<b>SOLO</b>" in page
     assert (tmp_path / "charts" / "SOLO.json").exists()
 
 
@@ -1003,3 +1003,139 @@ def test_main_writes_near_list_and_its_charts(tmp_path, monkeypatch):
     assert len(wl) == 50
     for sym in wl:
         assert (tmp_path / "charts" / build.chart_file(build.ticker(sym))).exists()
+
+
+# ---------- NEW tags, ADR%, earnings warnings ----------
+from datetime import date as _date, datetime as _dt   # noqa: E402
+
+
+def test_adr_pct_formula():
+    bars = [[i, 10, 11, 10, 10.5, 0] for i in range(25)]      # high/low = 1.1 every day
+    assert build.adr_pct(bars) == pytest.approx(10.0)
+    bars[-1] = [24, 10, 12, 10, 11, 0]                          # one 20% day in the last 20
+    assert build.adr_pct(bars) == pytest.approx(100 * ((19 * 1.1 + 1.2) / 20 - 1))
+    assert build.adr_pct(bars[:19]) is None
+    assert build.adr_pct([[i, 1, 1, 0, 1, 0] for i in range(25)]) is None   # a zero low can't divide
+
+
+def test_add_emas_sets_adr():
+    bars = [[i, 100, 103, 100, 101.0, 0] for i in range(60)]
+    s = {"symbol": "NYSE:X"}
+    build.add_emas([s], {"X": bars})
+    assert s["ADR"] == pytest.approx(3.0)
+
+
+def test_new_on_list_only_with_an_earlier_list():
+    today = [{"symbol": "A:OLD"}, {"symbol": "A:FRESH"}]
+    base = {"lists": {"top": ["A:OLD", "A:GONE"], "near": []}}
+    assert build.new_on_list(base, "top", today) == {"A:FRESH"}
+    assert build.new_on_list(base, "near", today) == {"A:OLD", "A:FRESH"}
+    assert build.new_on_list({"labels": {}}, "top", today) == set()       # older state: no tags
+    assert build.new_on_list(None, "top", today) == set()
+
+
+def test_state_remembers_lists_and_baseline_passes_them_on():
+    secs = sections_for({"Banks": LEADING})
+    lists = build.list_symbols([{"symbol": "A:X"}], [{"symbol": "A:Y"}])
+    state = build.make_state(secs, "2026-12-22", None, lists)
+    assert state["lists"] == {"top": ["A:X"], "near": ["A:Y"]}
+    base = build.baseline(json.loads(json.dumps(state)), "2026-12-23")
+    assert base["lists"] == lists
+    # a re-run on the same day still compares with the day before
+    again = build.make_state(secs, "2026-12-23", base, lists)
+    assert build.baseline(again, "2026-12-23")["lists"] == lists
+
+
+@pytest.mark.parametrize("cal,want", [
+    ({"Earnings Date": [_date(2026, 12, 30), _date(2027, 1, 5)]}, _date(2026, 12, 30)),
+    ({"Earnings Date": [_date(2026, 12, 1)]}, None),                  # already happened
+    ({"Earnings Date": [_dt(2027, 1, 2, 21, 0)]}, _date(2027, 1, 2)),
+    ({"Earnings Date": "2027-01-04"}, _date(2027, 1, 4)),
+    ({}, None), (None, None), ({"Earnings Date": ["junk"]}, None),
+    (pd.DataFrame({0: [pd.Timestamp("2027-01-07")]}, index=["Earnings Date"]), _date(2027, 1, 7)),
+])
+def test_earnings_date_reads_yfinance_calendar(cal, want):
+    assert build.earnings_date(cal, _date(2026, 12, 23)) == want
+
+
+def test_fetch_earnings_survives_failures(monkeypatch):
+    asked = []
+
+    class T:
+        def __init__(self, sym):
+            asked.append(sym)
+            if sym == "BAD":
+                raise RuntimeError("Yahoo said no")
+            self.calendar = {"Earnings Date": [_date(2026, 12, 28)]} if sym != "NONE" else {}
+
+    monkeypatch.setattr(build.yf, "Ticker", T)
+    got = build.fetch_earnings(["AAA", "BRK.B", "BAD", "NONE", "AAA"], _date(2026, 12, 23))
+    assert got == {"AAA": _date(2026, 12, 28), "BRK.B": _date(2026, 12, 28)}
+    assert sorted(asked) == ["AAA", "BAD", "BRK-B", "NONE"]      # once each, Yahoo spelling
+    assert build.fetch_earnings([], _date(2026, 12, 23)) == {}
+
+
+def test_earnings_soon_window():
+    t = _date(2026, 12, 23)
+    e = {"A": t, "B": _date(2027, 1, 2), "C": _date(2027, 1, 3), "D": _date(2026, 12, 20)}
+    assert build.earnings_soon(e, t) == {"A": 0, "B": 10}
+
+
+def test_leader_row_tags_adr_and_grey():
+    s = dict(make("Semis", LEADING, 5.0), symbol="NYSE:ABC", ADR=6.25, atr_above_sma=1.0)
+    row = build.leader_row(s, show_atr=True, new=True, earn_in=7)
+    assert ">NEW<" in row and "📅7d" in row and 'title="Earnings in 7 days"' in row
+    assert "ADR 6.2%" in row or "ADR 6.3%" in row
+    assert row.index("ADR") < row.index("× ATR") < row.index("1M +5.00%")
+    assert "lowadr" not in row
+    plain = build.leader_row(dict(s, ADR=2.0))
+    assert "lowadr" in plain and "NEW" not in plain and "📅" not in plain and "× ATR" not in plain
+    assert "📅today" in build.leader_row(s, earn_in=0)
+    assert "ADR" not in build.leader_row(dict(s, ADR=None))
+
+
+def test_render_passes_tags_to_each_list():
+    stocks = [dict(make("Semis", LEADING, p), symbol=f"NYSE:S{p}", last_close=999, atr_above_sma=1.0)
+              for p in range(6)]
+    totals, sections = build.summarise(stocks)
+    page = build.render(totals, sections, "December 23, 2026", leaders=stocks[:3], near=stocks[3:],
+                        new={"top": {"NYSE:S1"}, "near": {"NYSE:S4"}}, soon={"S2": 3, "S5": 9})
+    top = page[page.index("Top leaders ·"):page.index('id="near"')]
+    nr = page[page.index('id="near"'):page.index("<footer>")]
+    tag = 'title="Not on this list at the last update"'
+    assert top.count(tag) == 1 and 'data-t="S1"' in top.split(tag)[0].rsplit("srow", 1)[1]
+    assert nr.count(tag) == 1 and 'data-t="S4"' in nr.split(tag)[0].rsplit("srow", 1)[1]
+    assert "📅3d" in top and "📅9d" in nr
+
+
+def test_main_tags_new_leaders_and_earnings(tmp_path, monkeypatch):
+    rows = [row(f"T{i}", 100, float(i), "Semis") for i in range(150)]
+    yesterday = {"date": "2026-12-22", "labels": {"Semis": LEADING},
+                 "lists": {"top": [f"T{i}" for i in range(149, 101, -1)], "near": []}}
+
+    class Resp:
+        status_code = 200
+        def raise_for_status(self): pass
+        def json(self): return {"data": rows}
+
+    class Prev(Resp):
+        def json(self): return yesterday
+
+    class T:
+        def __init__(self, sym):
+            self.calendar = {"Earnings Date": [_dt.now(build.timezone.utc).date()]} if sym == "T149" else {}
+
+    monkeypatch.setattr(build.requests, "post", lambda *a, **k: Resp())
+    monkeypatch.setattr(build.requests, "get", lambda url, **k: Prev() if url.endswith("state.json") else Resp())
+    monkeypatch.setattr(build.yf, "download", lambda tickers, **k: trend_frame(tickers, lambda t: "up"))
+    monkeypatch.setattr(build.yf, "Ticker", T)
+    monkeypatch.setattr(build.rotation, "build_data", lambda *a, **k: None)
+    monkeypatch.setenv("SITE_URL", "https://example.test/")
+    monkeypatch.setattr(build, "OUTPUT", tmp_path / "index.html")
+    build.main()
+    page = (tmp_path / "index.html").read_text()
+    top = page[page.index("Top leaders ·"):page.index('id="near"')]
+    assert top.count('title="Not on this list at the last update"') == 2                      # T100 and T101 joined; T102-T149 were there
+    assert "📅today" in top
+    state = json.loads((tmp_path / "state.json").read_text())
+    assert len(state["lists"]["top"]) == 50 and "T100" in state["lists"]["top"]

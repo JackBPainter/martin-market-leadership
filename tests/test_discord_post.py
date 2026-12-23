@@ -158,7 +158,7 @@ def fake_page(path, leaders_on_top=False, rrg=None, near=None):
     if leaders_on_top:
         start = page.index('<div class="ihead"><h2>Top leaders')
         # last row's </div>, then its industry group's </div>, then the list's </div>
-        end = page.index("</div>", page.rindex('class="srow"', 0, page.index("<footer>"))) + len("</div></div></div>")
+        end = page.index("</div>", page.rindex('class="srow lrow', 0, page.index("<footer>"))) + len("</div></div></div>")
         block = page[start:end]
         page = page[:start] + page[end:]
         page = page.replace('<div class="ihead"><h2>Industries', block + '<div class="ihead"><h2>Industries')
@@ -192,8 +192,8 @@ def test_leaders_get_their_own_picture_when_they_are_at_the_bottom(tmp_path):
     files = dp.take_screenshots(page, tmp_path / "shots", executable_path=exe)
     assert [f.name for f in files] == [dp.TOP_NAME, dp.LEADERS_NAME]
     w, h = png_size(files[1])
-    # just the list (50 stocks in 4 columns, ~1000px at 2x), not the whole page (several times taller)
-    assert w == dp.WIDTH * 2 and 200 < h < 1400
+    # just the list (50 stocks in 3 columns, ~1400px at 2x), not the whole page (several times taller)
+    assert w == dp.WIDTH * 2 and 200 < h < 2000
 
 
 def test_main_end_to_end_with_fake_discord(tmp_path, monkeypatch, posts, capsys):
@@ -236,7 +236,7 @@ def test_rotation_map_gets_its_own_picture(tmp_path):
     # just the map card (narrower than the page, about 700px tall at 1x), not the whole page
     assert 1600 < w <= dp.WIDTH * 2 and 1000 < h < 1800
     w2, h2 = png_size(files[2])
-    assert w2 == dp.WIDTH * 2 and 200 < h2 < 1400            # leaders picture unchanged
+    assert w2 == dp.WIDTH * 2 and 200 < h2 < 2000            # leaders picture unchanged
 
 
 def test_broken_rotation_map_is_skipped_not_fatal(tmp_path):
@@ -257,7 +257,7 @@ def test_near_50sma_list_gets_its_own_last_picture(tmp_path):
     assert [f.name for f in files] == [dp.TOP_NAME, dp.LEADERS_NAME, dp.NEAR_NAME]
     for f in files[1:]:
         w, h = png_size(f)
-        assert w == dp.WIDTH * 2 and 200 < h < 1400       # just that list, not the whole page
+        assert w == dp.WIDTH * 2 and 200 < h < 2000       # just that list, not the whole page
     assert files[1].read_bytes() != files[2].read_bytes()
 
 

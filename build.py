@@ -13,7 +13,8 @@ import os
 import re
 import statistics
 import sys
-from datetime import datetime, timezone
+from concurrent.futures import ThreadPoolExecutor
+from datetime import date, datetime, timezone
 from pathlib import Path
 
 import pandas as pd
@@ -37,6 +38,9 @@ LEADERS_FILE = "top-leaders.txt"    # Top leaders as a TradingView watchlist, fo
 NEAR_FILE = "near-50sma-leaders.txt"   # the "near the 50 SMA" list, same format
 SMA_LEN, ATR_LEN = 50, 14           # 50-day SMA, 14-day ATR (Wilder, like TradingView)
 MAX_ATR_ABOVE = 2.0                 # near list: close at most 2 ATR above the 50 SMA
+ADR_LEN = 20                        # ADR% = average daily range over the last 20 days
+MIN_ADR = 4.0                       # leaders below this ADR% are greyed out (still listed)
+EARNINGS_DAYS = 10                  # 📅 warning when earnings are this many days away or fewer
 EMA_FAST, EMA_MID, EMA_SLOW = 9, 21, 50   # Martin Luk's three EMAs
 # ---------------------------------------------
 
@@ -210,6 +214,15 @@ def atr(bars, length=ATR_LEN):
     return a
 
 
+def adr_pct(bars, length=ADR_LEN):
+    """Average daily range in %: 100 * (average of high/low over the last
+    `length` days - 1). The usual TradingView "ADR%" formula. None if too short."""
+    recent = [b for b in bars[-length:] if b[3] and b[3] > 0]
+    if len(bars) < length or len(recent) < length:
+        return None
+    return 100 * (sum(b[2] / b[3] for b in recent) / length - 1)
+
+
 def add_emas(stocks, charts):
     """Give each stock its 9/21/50 EMA from its Yahoo daily closes.
     Stocks with no Yahoo data or under 50 days of history are left out."""
@@ -226,6 +239,7 @@ def add_emas(stocks, charts):
         s["ATR_14"] = atr(bars)
         # How far the close sits above the 50 SMA, counted in ATRs (negative = below)
         s["atr_above_sma"] = ((closes[-1] - s["SMA_50"]) / s["ATR_14"]) if s["ATR_14"] else None
+        s["ADR"] = adr_pct(bars)
         ranked.append(s)
     return ranked
 
@@ -376,12 +390,34 @@ def baseline(prev_state, today):
     base = {"date": prev_state.get("date"), "labels": prev_state["labels"]}
     if isinstance(prev_state.get("stats"), dict):     # older state files don't have it
         base["stats"] = prev_state["stats"]
+    if isinstance(prev_state.get("lists"), dict):
+        base["lists"] = prev_state["lists"]
     return base
 
 
-def make_state(sections, today, base):
-    return {"date": today, "labels": industry_labels(sections),
-            "stats": industry_stats(sections), "prev": base}
+def list_symbols(leaders=(), near=()):
+    """Which stocks were on each leader list, for tomorrow's NEW tags."""
+    return {"top": [s["symbol"] for s in leaders if s.get("symbol")],
+            "near": [s["symbol"] for s in near if s.get("symbol")]}
+
+
+def make_state(sections, today, base, lists=None):
+    state = {"date": today, "labels": industry_labels(sections),
+             "stats": industry_stats(sections), "prev": base}
+    if lists is not None:
+        state["lists"] = lists
+    return state
+
+
+def new_on_list(base, key, leaders):
+    """Symbols on today's list that weren't on it at the last update.
+    Empty when there is no earlier list to compare with (so the first day
+    after this change doesn't tag everything NEW)."""
+    old = ((base or {}).get("lists") or {}).get(key)
+    if not isinstance(old, list):
+        return set()
+    old = set(old)
+    return {s["symbol"] for s in leaders if s.get("symbol") and s["symbol"] not in old}
 
 
 def changes(sections, base):
@@ -427,6 +463,61 @@ def ticker(symbol):
 def yahoo_symbol(t):
     """TradingView writes share classes as BRK.B, Yahoo as BRK-B."""
     return t.replace(".", "-")
+
+
+def earnings_date(cal, today):
+    """The next earnings date (on or after today) from yFinance's Ticker.calendar,
+    which is a dict with an 'Earnings Date' list (older versions: a table)."""
+    try:
+        if isinstance(cal, dict):
+            raw = cal.get("Earnings Date")
+        elif cal is not None and hasattr(cal, "loc") and "Earnings Date" in getattr(cal, "index", []):
+            raw = list(cal.loc["Earnings Date"])
+        else:
+            raw = None
+        if raw is None:
+            return None
+        if not isinstance(raw, (list, tuple)):
+            raw = [raw]
+        days = []
+        for d in raw:
+            if isinstance(d, datetime):
+                d = d.date()
+            elif not isinstance(d, date):
+                d = pd.Timestamp(d).date()
+            if d >= today:
+                days.append(d)
+        return min(days) if days else None
+    except Exception:                                     # noqa: BLE001
+        return None
+
+
+def fetch_earnings(tickers, today, workers=8):
+    """{ticker: next earnings date} for the given tickers, from Yahoo.
+    One request per ticker, a few at a time. Anything that fails is just
+    left out - a missing date means no 📅, never a failed build."""
+    def one(t):
+        try:
+            return t, earnings_date(yf.Ticker(yahoo_symbol(t)).calendar, today)
+        except Exception:                                 # noqa: BLE001
+            return t, None
+    tickers = sorted(set(tickers))
+    if not tickers:
+        return {}
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        found = dict(pool.map(one, tickers))
+    return {t: d for t, d in found.items() if d}
+
+
+def earnings_soon(earnings, today, days=None):
+    """{ticker: days away} for earnings within the warning window."""
+    days = EARNINGS_DAYS if days is None else days
+    out = {}
+    for t, d in (earnings or {}).items():
+        gap = (d - today).days
+        if 0 <= gap <= days:
+            out[t] = gap
+    return out
 
 
 def chart_file(t):
@@ -581,15 +672,22 @@ padding:4px 12px;font-size:13px;width:150px}
 .delta{font-size:12px;font-weight:700;margin-left:5px;white-space:nowrap}
 .delta.up{color:var(--cL)}.delta.down{color:var(--cG)}
 .since{color:var(--muted);font-size:14px;margin-top:8px}
-.leaders{columns:4;column-gap:28px;margin-top:10px}
+.leaders{columns:310px 4;column-gap:28px;margin-top:10px}
 .lgroup{padding-bottom:14px}
-.leaders.near .srow>span{display:flex;gap:10px;align-items:baseline}
+.lrow .tl,.lrow .tr{display:flex;gap:6px;align-items:center;min-width:0;white-space:nowrap}
+.lrow{flex-wrap:wrap;column-gap:8px}
+.lrow .tr{gap:8px;margin-left:auto}
+.lkey{color:var(--muted);font-size:12px;margin-top:6px}
+.lrow .adr{color:var(--muted);font-size:12px}
+.lrow.lowadr b{color:var(--muted);font-weight:500}
+.tag{font-style:normal;font-size:11px;font-weight:700;letter-spacing:.02em;padding:0 4px;border-radius:6px;line-height:1.5}
+.tag.new{background:var(--cL);color:var(--bg)}
+.tag.earn{border:1px solid var(--cM);color:var(--cM)}
 .atrx{color:var(--fg);font-size:13px;font-weight:600;white-space:nowrap}
 .leaders .srow{break-inside:avoid}
 .lgroup h4{break-after:avoid;margin:0 0 2px;font-size:13px;font-weight:600;color:var(--muted);
 padding-bottom:4px;border-bottom:1px solid var(--line)}
-@media (max-width:900px){.leaders{columns:2}}
-@media (max-width:600px){.leaders{columns:1}.date{flex-wrap:wrap;gap:8px}
+@media (max-width:600px){.date{flex-wrap:wrap;gap:8px}
 .search input{width:120px}}
 .lnote{display:flex;align-items:center;gap:14px;flex-wrap:wrap}
 .export{border:1px solid var(--line);background:var(--panel);color:var(--fg);border-radius:16px;
@@ -637,17 +735,29 @@ def move_badge(move):
     return f'<span class="move {direction}" title="Changed since the last update">{html.escape(text)}</span>'
 
 
-def leader_row(s, show_atr=False):
+def leader_row(s, show_atr=False, new=False, earn_in=None):
+    """One leader: ticker (+ NEW / 📅 tags) on the left; ADR%, ATR distance
+    (near list only) and one-month return on the right."""
     p = s.get("Perf.1M")
-    p_txt = '<span class="none">1M n/a</span>' if p is None else f"1M {p:+.2f}%"
+    right = '<span class="none">1M n/a</span>' if p is None else f"<span>1M {p:+.2f}%</span>"
     a = s.get("atr_above_sma")
     if show_atr and a is not None:
-        p_txt = (f'<span class="atrx" title="{a:.1f} ATR above the 50-day SMA">{a:.1f}× ATR</span>'
-                 f'<span class="p1m">{p_txt}</span>')
+        right = f'<span class="atrx" title="{a:.1f} ATR above the 50-day SMA">{a:.1f}× ATR</span>' + right
+    adr = s.get("ADR")
+    if adr is not None:
+        right = f'<span class="adr" title="Average daily range over {ADR_LEN} days">ADR {adr:.1f}%</span>' + right
     t = ticker(s.get("symbol", "?"))
-    return (f'<div class="srow" role="button" tabindex="0" title="Open daily chart" '
+    tags = ""
+    if new:
+        tags += '<i class="tag new" title="Not on this list at the last update">NEW</i>'
+    if earn_in is not None:
+        when = "today" if earn_in == 0 else ("tomorrow" if earn_in == 1 else f"in {earn_in} days")
+        tags += (f'<i class="tag earn" title="Earnings {when}">'
+                 f'📅{"today" if earn_in == 0 else f"{earn_in}d"}</i>')
+    low = " lowadr" if adr is not None and adr < MIN_ADR else ""
+    return (f'<div class="srow lrow{low}" role="button" tabindex="0" title="Open daily chart" '
             f'data-t="{html.escape(t)}" data-f="{html.escape(chart_file(t))}">'
-            f'<b>{html.escape(t)}</b><span>{p_txt}</span></div>')
+            f'<span class="tl"><b>{html.escape(t)}</b>{tags}</span><span class="tr">{right}</span></div>')
 
 
 def leaders_watchlist(leaders):
@@ -658,7 +768,7 @@ def leaders_watchlist(leaders):
     return ",".join(s["symbol"] for s in ordered if s.get("symbol")) + "\n"
 
 
-def leaders_section(leaders, file_date="", near=False):
+def leaders_section(leaders, file_date="", near=False, new=frozenset(), soon=None):
     """Top leaders, or (near=True) the leaders within 2 ATR of their 50 SMA."""
     if not leaders:
         if near:
@@ -667,7 +777,8 @@ def leaders_section(leaders, file_date="", near=False):
         return ""
     groups = "".join(
         f'<div class="lgroup"><h4>{html.escape(name)} · {len(group)}</h4>'
-        + "".join(leader_row(s, near) for s in group) + "</div>"
+        + "".join(leader_row(s, near, s.get("symbol") in new,
+                             (soon or {}).get(ticker(s.get("symbol", "")))) for s in group) + "</div>"
         for name, group in leaders_by_industry(leaders))
     file = NEAR_FILE if near else LEADERS_FILE
     stem = file.rsplit(".", 1)[0]
@@ -686,8 +797,11 @@ def leaders_section(leaders, file_date="", near=False):
         head = f'<div class="ihead"><h2>Top leaders · {len(leaders)}</h2>'
         note = (f'The {TOP_LEADERS} leading stocks above the 9, 21 and 50 EMA '
                 f'with the best one-month return · grouped by industry A–Z')
+    key = (f'<div class="lkey"><i class="tag new">NEW</i> new on this list since the last update · '
+           f'<i class="tag earn">📅7d</i> earnings in 7 days · ADR = average daily range ({ADR_LEN}-day); '
+           f'greyed ticker = ADR under {MIN_ADR:g}%</div>')
     return (f'{head}<span class="lnote"><span class="note">{note}</span>'
-            f'{export}</span></div>'
+            f'{export}</span></div>{key}'
             f'<div class="leaders{" near" if near else ""}">{groups}</div>')
 
 
@@ -876,7 +990,7 @@ document.addEventListener('keydown',function(e){
 
 
 def render(totals, sections, date_text, leaders=(), moves=None, base=None, file_date="", rrg=None,
-           near=None):
+           near=None, new=None, soon=None):
     total = sum(totals.values()) or 1
     pct = {k: totals[k] / total * 100 for k in ORDER}
     n_ind = sum(len(v) for v in sections.values())
@@ -912,8 +1026,8 @@ def render(totals, sections, date_text, leaders=(), moves=None, base=None, file_
 {since_line(moves or dict(), base)}
 {body}
 {rotation.section(rrg)}
-{leaders_section(leaders, file_date)}
-{"" if near is None else leaders_section(near, file_date, near=True)}
+{leaders_section(leaders, file_date, new=(new or {}).get("top", ()), soon=soon)}
+{"" if near is None else leaders_section(near, file_date, near=True, new=(new or {}).get("near", ()), soon=soon)}
 <footer><div>Ranked the way Martin Luk ranks stocks, by how the 9, 21 and 50 day EMAs line up.<br>
 Leading: 9 EMA above 21 EMA above 50 EMA. Lagging: 9 below 21 below 50. Everything else: Mediocre.<br>
 Bars show the share leading, mediocre and lagging. The largest share sets the label. Ties go to Mediocre.<br>
@@ -928,6 +1042,8 @@ Click a stock to open its daily chart (2 years of prices from Yahoo Finance) wit
 Pick a chart theme from the Theme menu in the chart window. Every theme except "Match page" also shades the gap between the 9 and 21 EMA and draws a thick 200 EMA.<br>
 Leaders near the 50 SMA: the same kind of list, keeping only stocks whose close is no more than
 {MAX_ATR_ABOVE:g} ATR ({ATR_LEN}-day, Wilder) above their {SMA_LEN}-day SMA, so they are not stretched. "1.4× ATR" is how far above.<br>
+On both leader lists: NEW = not on that list at the last update · 📅 7d = earnings in 7 days
+(Yahoo Finance, within {EARNINGS_DAYS} days) · ADR = average daily range over {ADR_LEN} days; tickers under {MIN_ADR:g}% are greyed out.<br>
 1M is the median one-month return. Each stock counts equally. Small groups can be sensitive to individual stocks.</div>
 <div>Source / TradingView · Charts and rotation map / Yahoo Finance, Vela by LuxAlgo</div></footer>
 </div>{MODAL}
@@ -953,15 +1069,19 @@ def main():
     base = baseline(fetch_prev_state(os.environ.get("SITE_URL")), today)
     moves = changes(sections, base)
     rrg = rotation.build_data(os.environ.get("SITE_URL"), now)
+    new = {"top": new_on_list(base, "top", leaders), "near": new_on_list(base, "near", near)}
+    earnings = fetch_earnings([ticker(s["symbol"]) for s in [*leaders, *near]], now.date())
+    soon = earnings_soon(earnings, now.date())
+    print(f"Earnings dates for {len(earnings)} leaders; {len(soon)} within {EARNINGS_DAYS} days")
     OUTPUT.parent.mkdir(parents=True, exist_ok=True)
-    OUTPUT.write_text(render(totals, sections, date_text, leaders, moves, base, today, rrg, near),
+    OUTPUT.write_text(render(totals, sections, date_text, leaders, moves, base, today, rrg, near, new, soon),
                       encoding="utf-8")
     if rrg:
         (OUTPUT.parent / rotation.ROTATION_FILE).write_text(json.dumps(rrg, separators=(",", ":")))
     (OUTPUT.parent / LEADERS_FILE).write_text(leaders_watchlist(leaders), encoding="utf-8")
     (OUTPUT.parent / NEAR_FILE).write_text(leaders_watchlist(near), encoding="utf-8")
     print(f"{len(near)} leaders within {MAX_ATR_ABOVE:g} ATR of their 50 SMA")
-    (OUTPUT.parent / STATE_FILE).write_text(json.dumps(make_state(sections, today, base)))
+    (OUTPUT.parent / STATE_FILE).write_text(json.dumps(make_state(sections, today, base, list_symbols(leaders, near))))
     print(f"Wrote {OUTPUT}: {sum(totals.values())} stocks, totals {json.dumps(totals)}")
     shown = set(page_tickers(sections, leaders, near))
     write_charts({t: b for t, b in charts.items() if t in shown}, OUTPUT.parent / CHART_DIR)
