@@ -4,7 +4,8 @@ Runs after the daily build has published the page. It opens site/index.html
 in a headless browser, takes a picture of the top of the page (what a
 desktop browser shows before scrolling) and sends it to a Discord webhook.
 If the Top leaders list is further down, it gets a picture of its own,
-and so does the Sector Rotation Map when the page has one.
+and so do the Sector Rotation Map and the Leaders near the 50 SMA list
+when the page has them.
 
 The webhook link is a secret: it comes from the DISCORD_WEBHOOK_URL
 environment variable (a GitHub Actions secret) and is never printed.
@@ -25,6 +26,7 @@ PAGE = Path("site/index.html")
 SHOT_DIR = Path("discord-shots")
 TOP_NAME = "market-leadership-top.png"
 LEADERS_NAME = "top-leaders.png"
+NEAR_NAME = "leaders-near-50sma.png"
 ROTATION_NAME = "sector-rotation.png"
 WIDTH, HEIGHT = 1180, 1000   # the top of the page, as a desktop browser shows it
 THEME = "dark"               # Discord is mostly dark, so the picture matches
@@ -53,8 +55,8 @@ def message_text(date_text):
 
 
 # Finds the Top leaders list (and its heading) and says where it is on the page.
-LEADERS_BOX_JS = """() => {
-  const list = document.querySelector('.leaders');
+LEADERS_BOX_JS = """(sel) => {
+  const list = document.querySelector(sel || '.leaders:not(.near)');
   if (!list) return null;
   const head = list.previousElementSibling;
   const a = (head || list).getBoundingClientRect(), b = list.getBoundingClientRect();
@@ -89,11 +91,17 @@ def take_screenshots(page_path=PAGE, out_dir=SHOT_DIR, executable_path=None):
                 print(f"No rotation map picture today ({type(e).__name__}).")
                 if saved[-1].name == ROTATION_NAME:
                     saved.pop()
-        box = page.evaluate(LEADERS_BOX_JS)
+        box = page.evaluate(LEADERS_BOX_JS, ".leaders:not(.near)")
         if box and box["bottom"] > HEIGHT:     # not (fully) in the first picture
             top = max(box["top"] - 20, 0)
             clip = {"x": 0, "y": top, "width": WIDTH, "height": box["bottom"] + 24 - top}
             saved.append(out_dir / LEADERS_NAME)
+            page.screenshot(path=str(saved[-1]), full_page=True, clip=clip)
+        near = page.evaluate(LEADERS_BOX_JS, ".leaders.near")   # Leaders near the 50 SMA
+        if near:
+            top = max(near["top"] - 20, 0)
+            clip = {"x": 0, "y": top, "width": WIDTH, "height": near["bottom"] + 24 - top}
+            saved.append(out_dir / NEAR_NAME)
             page.screenshot(path=str(saved[-1]), full_page=True, clip=clip)
         browser.close()
     return saved
