@@ -911,3 +911,95 @@ def test_card_shows_place_arrow_next_to_name_but_not_for_group_changes():
     assert ">▼1<" in name_line("Banks") and "Down 1 place in Leading" in name_line("Banks")
     assert "up from Mediocre" in name_line("Media") and "delta" not in name_line("Media")
     assert "Rank #1</span>" in page          # still no arrow after the rank
+
+
+# ---------- Leaders near the 50 SMA (within 2 ATR) ----------
+def test_atr_matches_tradingview_wilder_by_hand():
+    random.seed(3)
+    bars, c = [], 100.0
+    for i in range(60):
+        o = c + random.uniform(-1, 1)
+        h, lo = o + random.uniform(0, 3), o - random.uniform(0, 3)
+        c = random.uniform(lo, h)
+        bars.append([i, o, h, lo, c, 1000])
+    df = pd.DataFrame(bars, columns=["t", "o", "h", "l", "c", "v"])
+    tr = pd.concat([df.h - df.l, (df.h - df.c.shift()).abs(), (df.l - df.c.shift()).abs()], axis=1).max(axis=1)
+    tr.iloc[0] = df.h.iloc[0] - df.l.iloc[0]
+    want = tr.iloc[:14].mean()
+    for v in tr.iloc[14:]:
+        want = (want * 13 + v) / 14
+    assert build.atr(bars) == pytest.approx(want)
+    assert build.atr(bars[:13]) is None
+
+
+def test_atr_of_a_steady_range():
+    bars = [[i, 10, 12, 9, 11, 0] for i in range(30)]       # every true range is 3
+    assert build.atr(bars) == pytest.approx(3)
+
+
+def test_add_emas_works_out_distance_from_50_sma_in_atrs():
+    bars = [[i, 99, 101, 99, 100.0, 0] for i in range(59)] + [[59, 100, 106, 100, 105.0, 0]]
+    s = {"symbol": "NYSE:X"}
+    build.add_emas([s], {"X": bars})
+    assert s["SMA_50"] == pytest.approx((49 * 100 + 105) / 50)
+    assert s["atr_above_sma"] == pytest.approx((105 - s["SMA_50"]) / s["ATR_14"])
+    assert s["ATR_14"] == pytest.approx((2 * 13 + 6) / 14)    # last true range 6, the rest 2
+
+
+def near(sym, atr_above, perf=1.0, cls=LEADING):
+    s = dict(make("Semis", cls, perf), symbol=sym, last_close=999)
+    s["atr_above_sma"] = atr_above
+    return s
+
+
+def test_near_sma_leaders_keeps_only_leaders_within_2_atr():
+    stocks = [near("A:IN", 1.0, 5), near("A:EDGE", 2.0, 4), near("A:FAR", 2.01, 9),
+              near("A:NEG", -0.5, 3), near("A:NOATR", None, 8),
+              near("A:LAG", 0.5, 7, LAGGING), dict(near("A:BELOW", 0.5, 6), last_close=1)]
+    build.summarise(stocks)
+    got = [s["symbol"] for s in build.near_sma_leaders(stocks)]
+    # best 1M first; 2.0 counts, 2.01 does not; just under the SMA is still within 2 ATR
+    assert got == ["A:IN", "A:EDGE", "A:NEG"]
+
+
+def test_near_sma_leaders_capped_at_50_best_first():
+    stocks = [near(f"A:S{p}", 1.0, p) for p in range(80)]
+    build.summarise(stocks)
+    got = build.near_sma_leaders(stocks)
+    assert len(got) == 50 and got[0]["symbol"] == "A:S79" and got[-1]["symbol"] == "A:S30"
+
+
+def test_render_near_section_after_top_leaders_with_atr():
+    stocks = [near(f"A:S{p}", 1.234, p) for p in range(10)]
+    totals, sections = build.summarise(stocks)
+    page = build.render(totals, sections, "December 13, 2026", leaders=stocks[:3], near=stocks[:4],
+                        file_date="2026-12-13")
+    assert "Leaders near the 50&nbsp;SMA&nbsp;· 4" in page
+    assert page.index("Top leaders · 3") < page.index('id="near"') < page.index("<footer>")
+    assert "1.2× ATR" in page and 'class="leaders near"' in page
+    assert 'href="near-50sma-leaders.txt" download="near-50sma-leaders-2026-12-13.txt"' in page
+    # the Top leaders list itself shows no ATR
+    top = page[page.index("Top leaders · 3"):page.index('id="near"')]
+    assert "× ATR" not in top
+    empty = build.render(totals, sections, "December 13, 2026", leaders=stocks[:3], near=[])
+    assert "Leaders near the 50&nbsp;SMA&nbsp;· 0" in empty and "No leader is within 2 ATR" in empty
+    assert 'id="near"' not in build.render(totals, sections, "December 13, 2026")
+
+
+def test_main_writes_near_list_and_its_charts(tmp_path, monkeypatch):
+    rows = [row(f"T{i}", 100, float(i), "Semis") for i in range(150)]
+
+    class Resp:
+        def raise_for_status(self): pass
+        def json(self): return {"data": rows}
+    monkeypatch.setattr(build.requests, "post", lambda *a, **k: Resp())
+    monkeypatch.setattr(build.yf, "download", lambda tickers, **k: trend_frame(tickers, lambda t: "up"))
+    monkeypatch.setattr(build, "MAX_ATR_ABOVE", 1000)        # the fake trend is far above its SMA
+    monkeypatch.setattr(build, "OUTPUT", tmp_path / "index.html")
+    build.main()
+    page = (tmp_path / "index.html").read_text()
+    assert "Leaders near the 50&nbsp;SMA&nbsp;· 50" in page
+    wl = (tmp_path / "near-50sma-leaders.txt").read_text().strip().split(",")
+    assert len(wl) == 50
+    for sym in wl:
+        assert (tmp_path / "charts" / build.chart_file(build.ticker(sym))).exists()
