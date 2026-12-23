@@ -142,7 +142,7 @@ def test_main_stops_if_the_page_was_not_built(monkeypatch, tmp_path, posts):
 
 
 # ---------- real screenshots (need Playwright and a browser) ----------
-def fake_page(path, leaders_on_top=False, rrg=None):
+def fake_page(path, leaders_on_top=False, rrg=None, near=None):
     """A page made by build.render with made-up stocks, like a real daily build.
     Top leaders sit at the bottom of the page; leaders_on_top moves them back up."""
     def item(name, k):
@@ -154,7 +154,7 @@ def fake_page(path, leaders_on_top=False, rrg=None):
     leaders = [{"symbol": f"NYSE:T{n}", "industry": f"Test Industry {n % 10}", "Perf.1M": 50 - n}
                for n in range(build.TOP_LEADERS)]        # a full list, spread over 10 industries
     page = build.render({LEADING: 500, MEDIOCRE: 300, LAGGING: 700}, sections,
-                        "December 13, 2026", leaders, rrg=rrg)
+                        "December 13, 2026", leaders, rrg=rrg, near=near)
     if leaders_on_top:
         start = page.index('<div class="ihead"><h2>Top leaders')
         # last row's </div>, then its industry group's </div>, then the list's </div>
@@ -245,4 +245,24 @@ def test_broken_rotation_map_is_skipped_not_fatal(tmp_path):
     html = path.read_text().replace("<footer>", '<rotation-map data-src="nope"></rotation-map><footer>')
     path.write_text(html)
     files = dp.take_screenshots(path, tmp_path / "shots", executable_path=exe)
+    assert [f.name for f in files] == [dp.TOP_NAME, dp.LEADERS_NAME]
+
+
+def test_near_50sma_list_gets_its_own_last_picture(tmp_path):
+    exe = browser_path()
+    near = [{"symbol": f"NYSE:N{n}", "industry": f"Near Industry {n % 8}", "Perf.1M": 30 - n,
+             "atr_above_sma": (n % 20) / 10} for n in range(build.TOP_LEADERS)]
+    page = fake_page(tmp_path / "site" / "index.html", near=near)
+    files = dp.take_screenshots(page, tmp_path / "shots", executable_path=exe)
+    assert [f.name for f in files] == [dp.TOP_NAME, dp.LEADERS_NAME, dp.NEAR_NAME]
+    for f in files[1:]:
+        w, h = png_size(f)
+        assert w == dp.WIDTH * 2 and 200 < h < 1400       # just that list, not the whole page
+    assert files[1].read_bytes() != files[2].read_bytes()
+
+
+def test_empty_near_list_gets_no_picture(tmp_path):
+    exe = browser_path()
+    page = fake_page(tmp_path / "site" / "index.html", near=[])
+    files = dp.take_screenshots(page, tmp_path / "shots", executable_path=exe)
     assert [f.name for f in files] == [dp.TOP_NAME, dp.LEADERS_NAME]
