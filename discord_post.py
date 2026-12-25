@@ -31,7 +31,8 @@ ROTATION_NAME = "sector-rotation.png"
 WIDTH, HEIGHT = 1180, 1000   # the top of the page, as a desktop browser shows it
 THEME = "dark"               # Discord is mostly dark, so the picture matches
 # The search box, theme button and the map's buttons and slider mean nothing in a picture.
-HIDE_CSS = ".tools,.rrg-tfs,.rrg-help,.rrg-play,.rrg-slider{visibility:hidden}"
+HIDE_CSS = (".tools,.rrg-tfs,.rrg-help,.rrg-play,.rrg-slider{visibility:hidden}"
+            ".lnote .tools{display:none}")   # no empty gap where the Export buttons were
 
 WEBHOOK_PREFIXES = ("https://discord.com/api/webhooks/",
                     "https://discordapp.com/api/webhooks/",
@@ -58,9 +59,15 @@ def message_text(date_text):
 LEADERS_BOX_JS = """(sel) => {
   const list = document.querySelector(sel || '.leaders:not(.near)');
   if (!list) return null;
-  const head = list.previousElementSibling;
-  const a = (head || list).getBoundingClientRect(), b = list.getBoundingClientRect();
-  return {top: a.top + scrollY, bottom: b.bottom + scrollY};
+  // Start at the list's own heading (the nearest .ihead above it), whatever
+  // sits in between (such as the key line), so the title is never cut off.
+  let head = list.previousElementSibling;
+  while (head && !head.classList.contains('ihead')) head = head.previousElementSibling;
+  // End below the list's last row, including anything that hangs past the box.
+  let bottom = list.getBoundingClientRect().bottom;
+  list.querySelectorAll('.srow').forEach(r => { bottom = Math.max(bottom, r.getBoundingClientRect().bottom); });
+  const a = (head || list).getBoundingClientRect();
+  return {top: a.top + scrollY, bottom: bottom + scrollY};
 }"""
 
 
