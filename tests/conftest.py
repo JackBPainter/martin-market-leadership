@@ -1,6 +1,20 @@
-"""Shared test setup: no test ever asks the real Yahoo for earnings dates."""
+"""Shared test setup. Tests never use the real internet, and always find the browser."""
+import os
+
 import pytest
 import yfinance as yf
+
+# Any real download fails at once instead of hanging for minutes. Port 9 on this
+# computer has nothing listening, so every web request is refused straight away.
+for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
+    os.environ[name] = "http://127.0.0.1:9"
+for name in ("NO_PROXY", "no_proxy"):
+    os.environ[name] = "localhost,127.0.0.1"
+
+# Claude's cloud computers keep the browser here. Anywhere else this does nothing.
+CLOUD_BROWSER = "/opt/pw-browsers/chromium"
+if not os.environ.get("CHROMIUM_PATH") and os.path.exists(CLOUD_BROWSER):
+    os.environ["CHROMIUM_PATH"] = CLOUD_BROWSER
 
 
 class NoEarnings:
