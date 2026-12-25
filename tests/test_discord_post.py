@@ -266,3 +266,29 @@ def test_empty_near_list_gets_no_picture(tmp_path):
     page = fake_page(tmp_path / "site" / "index.html", near=[])
     files = dp.take_screenshots(page, tmp_path / "shots", executable_path=exe)
     assert [f.name for f in files] == [dp.TOP_NAME, dp.LEADERS_NAME]
+
+
+def test_list_pictures_start_at_the_heading_and_end_below_the_last_row(tmp_path):
+    exe = browser_path()
+    pytest.importorskip("playwright")
+    from playwright.sync_api import sync_playwright
+    near = [{"symbol": f"NYSE:N{n}", "industry": f"Near Industry {n % 8}", "Perf.1M": 30 - n,
+             "atr_above_sma": (n % 20) / 10, "ADR": 5.0} for n in range(build.TOP_LEADERS)]
+    page_path = fake_page(tmp_path / "site" / "index.html", near=near)
+    with sync_playwright() as p:
+        browser = p.chromium.launch(executable_path=exe)
+        page = browser.new_page(viewport={"width": dp.WIDTH, "height": dp.HEIGHT})
+        page.goto(page_path.resolve().as_uri())
+        for sel, title in ((".leaders:not(.near)", "Top leaders"), (".leaders.near", "Leaders near")):
+            box = page.evaluate(dp.LEADERS_BOX_JS, sel)
+            heading = page.evaluate("""(sel) => {
+              let h = document.querySelector(sel).previousElementSibling;
+              while (!h.classList.contains('ihead')) h = h.previousElementSibling;
+              const r = h.querySelector('h2').getBoundingClientRect();
+              return {top: r.top + scrollY, text: h.querySelector('h2').textContent};}""", sel)
+            last = page.evaluate("""(sel) => {const rs = document.querySelectorAll(sel + ' .srow');
+              return rs[rs.length - 1].getBoundingClientRect().bottom + scrollY;}""", sel)
+            assert heading["text"].startswith(title)
+            assert box["top"] <= heading["top"]           # the title is inside the picture
+            assert box["bottom"] >= last                  # so is the last row
+        browser.close()
