@@ -1139,3 +1139,17 @@ def test_main_tags_new_leaders_and_earnings(tmp_path, monkeypatch):
     assert "📅today" in top
     state = json.loads((tmp_path / "state.json").read_text())
     assert len(state["lists"]["top"]) == 50 and "T100" in state["lists"]["top"]
+
+
+# ---------- universe: companies worth $1B and up ----------
+def test_screener_asks_for_companies_worth_1bn_and_up(monkeypatch):
+    sent = []
+
+    class Resp:
+        def raise_for_status(self): pass
+        def json(self): return {"data": [row("NYSE:A", 50, 2.0, "Tech")]}
+
+    monkeypatch.setattr(build.requests, "post", lambda url, json=None, **k: sent.append(json) or Resp())
+    build.fetch_stocks()
+    caps = [f["right"] for f in sent[0]["filter"] if f["left"] == "market_cap_basic"]
+    assert caps == [1_000_000_000] and build.MIN_MARKET_CAP == 1_000_000_000

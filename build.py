@@ -24,7 +24,7 @@ import yfinance as yf
 import rotation
 
 # ---------- Settings you can change ----------
-MIN_MARKET_CAP = 2_000_000_000      # $2B and up
+MIN_MARKET_CAP = 1_000_000_000      # $1B and up
 MIN_PRICE = 5                       # $5 and up
 MIN_DOLLAR_VOLUME = 20_000_000      # 30-day avg volume x price
 MIN_STOCKS_PER_INDUSTRY = 10        # smaller industries are hidden
