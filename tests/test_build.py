@@ -1071,7 +1071,9 @@ def test_fetch_earnings_survives_failures(monkeypatch):
     monkeypatch.setattr(build.yf, "Ticker", T)
     got = build.fetch_earnings(["AAA", "BRK.B", "BAD", "NONE", "AAA"], _date(2026, 12, 23))
     assert got == {"AAA": _date(2026, 12, 28), "BRK.B": _date(2026, 12, 28)}
-    assert sorted(asked) == ["AAA", "BAD", "BRK-B", "NONE"]      # once each, Yahoo spelling
+    assert asked[0] == "AAA"                                     # one on its own first
+    # once each in Yahoo spelling, then one retry of the two that got nothing
+    assert sorted(asked) == ["AAA", "BAD", "BAD", "BRK-B", "NONE", "NONE"]
     assert build.fetch_earnings([], _date(2026, 12, 23)) == {}
 
 
@@ -1153,3 +1155,114 @@ def test_screener_asks_for_companies_worth_1bn_and_up(monkeypatch):
     build.fetch_stocks()
     caps = [f["right"] for f in sent[0]["filter"] if f["left"] == "market_cap_basic"]
     assert caps == [1_000_000_000] and build.MIN_MARKET_CAP == 1_000_000_000
+
+
+# ---------- earnings: Yahoo retry + Nasdaq backup ----------
+def test_fetch_earnings_retries_after_invalid_crumb(monkeypatch):
+    """Yahoo refuses the first round (yFinance then just returns nothing);
+    the slow retry with a fresh key gets the dates."""
+    seen, resets = {}, []
+
+    class T:
+        def __init__(self, sym):
+            seen[sym] = seen.get(sym, 0) + 1
+            self.calendar = {} if seen[sym] == 1 else {"Earnings Date": [_date(2026, 12, 30)]}
+
+    monkeypatch.setattr(build.yf, "Ticker", T)
+    monkeypatch.setattr(build, "reset_yahoo_session", lambda: resets.append(1))
+    got = build.fetch_earnings([f"T{i}" for i in range(20)], _date(2026, 12, 26))
+    assert len(got) == 20 and set(got.values()) == {_date(2026, 12, 30)}
+    assert resets == [1] and set(seen.values()) == {2}
+
+
+def test_fetch_earnings_no_retry_when_all_found(monkeypatch):
+    resets = []
+
+    class T:
+        def __init__(self, sym):
+            self.calendar = {"Earnings Date": [_date(2027, 1, 20)]}
+
+    monkeypatch.setattr(build.yf, "Ticker", T)
+    monkeypatch.setattr(build, "reset_yahoo_session", lambda: resets.append(1))
+    assert len(build.fetch_earnings(["A", "B"], _date(2026, 12, 26))) == 2 and resets == []
+
+
+def test_reset_yahoo_session_clears_the_key_and_never_breaks(monkeypatch):
+    # the test setup swaps reset_yahoo_session for a stand-in, so load the real one
+    src = Path(build.__file__).read_text()
+    ns = {}
+    exec(src[src.index("def reset_yahoo_session"):src.index("def fetch_earnings")], ns)
+
+    class Fake:
+        _crumb, _cookie = "old", "old"
+    fake_mod = type(sys)("yfinance.data")
+    fake_mod.YfData = lambda: Fake
+    monkeypatch.setitem(sys.modules, "yfinance.data", fake_mod)
+    ns["reset_yahoo_session"]()
+    assert Fake._crumb is None and Fake._cookie is None
+    monkeypatch.setitem(sys.modules, "yfinance.data", None)     # import fails -> no error
+    ns["reset_yahoo_session"]()
+
+
+class NasdaqResp:
+    def __init__(self, status, body):
+        self.status_code, self._body = status, body
+
+    def json(self):
+        if isinstance(self._body, Exception):
+            raise self._body
+        return self._body
+
+
+def test_nasdaq_earnings_reads_weekdays_and_survives_bad_days():
+    from conftest import REAL_NASDAQ_EARNINGS as nasdaq
+    asked = []
+    days = {
+        "2026-12-28": NasdaqResp(200, {"data": {"rows": [{"symbol": "aaa"}, {"symbol": "BRK/B"}]}}),
+        "2026-12-29": NasdaqResp(403, {}),
+        "2026-12-30": NasdaqResp(200, {"data": None}),
+        "2026-12-31": NasdaqResp(200, ValueError("not json")),
+        "2027-01-01": NasdaqResp(200, {"data": {"rows": [{"symbol": "AAA"}, {"symbol": "ZZZ"}, None]}}),
+    }
+
+    def get(url, params=None, headers=None, timeout=None):
+        asked.append(params["date"])
+        assert url == build.NASDAQ_EARNINGS and "Mozilla" in headers["User-Agent"]
+        return days.get(params["date"], NasdaqResp(200, {"data": {"rows": []}}))
+
+    got = nasdaq(_date(2026, 12, 26), days=7, get=get)       # Sat 26 Dec to Sat 2 Jan
+    assert asked == ["2026-12-28", "2026-12-29", "2026-12-30", "2026-12-31", "2027-01-01"]  # weekdays only
+    assert got == {"AAA": _date(2026, 12, 28), "BRK.B": _date(2026, 12, 28), "ZZZ": _date(2027, 1, 1)}
+
+
+def test_nasdaq_earnings_survives_no_network():
+    from conftest import REAL_NASDAQ_EARNINGS as nasdaq
+
+    def get(*a, **k):
+        raise build.requests.ConnectionError("blocked")
+    assert nasdaq(_date(2026, 12, 28), get=get) == {}
+
+
+def test_merge_earnings_prefers_yahoo_then_nasdaq():
+    y = {"AAA": _date(2027, 1, 5)}
+    n = {"AAA": _date(2027, 1, 6), "BRK.B": _date(2027, 1, 7), "XYZ": _date(2027, 1, 8)}
+    assert build.merge_earnings(["AAA", "BRK.B", "QQQ"], y, n) == {"AAA": _date(2027, 1, 5),
+                                                                   "BRK.B": _date(2027, 1, 7)}
+
+
+def test_main_uses_nasdaq_when_yahoo_refuses(tmp_path, monkeypatch):
+    rows = [row(f"T{i}", 100, float(i), "Semis") for i in range(150)]
+
+    class Resp:
+        def raise_for_status(self): pass
+        def json(self): return {"data": rows}
+
+    today = _dt.now(build.timezone.utc).date()
+    monkeypatch.setattr(build.requests, "post", lambda *a, **k: Resp())
+    monkeypatch.setattr(build.yf, "download", lambda tickers, **k: trend_frame(tickers, lambda t: "up"))
+    monkeypatch.setattr(build.rotation, "build_data", lambda *a, **k: None)
+    monkeypatch.setattr(build, "nasdaq_earnings", lambda d, days=None, get=None: {"T149": today})
+    monkeypatch.setattr(build, "OUTPUT", tmp_path / "index.html")
+    build.main()
+    page = (tmp_path / "index.html").read_text()
+    assert "📅today" in page[page.index("Top leaders ·"):]
