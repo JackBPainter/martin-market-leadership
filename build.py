@@ -13,8 +13,9 @@ import os
 import re
 import statistics
 import sys
+import time
 from concurrent.futures import ThreadPoolExecutor
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 import pandas as pd
@@ -492,10 +493,28 @@ def earnings_date(cal, today):
         return None
 
 
-def fetch_earnings(tickers, today, workers=8):
+def reset_yahoo_session():
+    """Make yFinance fetch a fresh cookie and 'crumb' (Yahoo's access key)
+    on its next request. Best effort: yFinance keeps these in a private
+    shared object, so if that ever changes this quietly does nothing."""
+    try:
+        from yfinance.data import YfData
+        d = YfData()
+        for name in ("_crumb", "_cookie"):
+            if hasattr(d, name):
+                setattr(d, name, None)
+    except Exception:                                     # noqa: BLE001
+        pass
+
+
+def fetch_earnings(tickers, today, workers=4, pause=0.3):
     """{ticker: next earnings date} for the given tickers, from Yahoo.
-    One request per ticker, a few at a time. Anything that fails is just
-    left out - a missing date means no 📅, never a failed build."""
+
+    Yahoo hands out an access key ('crumb') on the first request; many
+    requests at once before that can all be refused ('Invalid Crumb'). So:
+    one request on its own first, then the rest a few at a time, then one
+    slow retry of every ticker that got nothing, with a fresh key.
+    Anything that still fails is left out - no 📅, never a failed build."""
     def one(t):
         try:
             return t, earnings_date(yf.Ticker(yahoo_symbol(t)).calendar, today)
@@ -504,9 +523,66 @@ def fetch_earnings(tickers, today, workers=8):
     tickers = sorted(set(tickers))
     if not tickers:
         return {}
+    found = dict([one(tickers[0])])                       # sets up the access key
     with ThreadPoolExecutor(max_workers=workers) as pool:
-        found = dict(pool.map(one, tickers))
-    return {t: d for t, d in found.items() if d}
+        found.update(pool.map(one, tickers[1:]))
+    missing = [t for t, d in found.items() if not d]
+    if missing:
+        reset_yahoo_session()
+        for t in missing:                                 # slow retry, one at a time
+            time.sleep(pause)
+            found.update([one(t)])
+    got = {t: d for t, d in found.items() if d}
+    print(f"Yahoo earnings dates: {len(got)} of {len(tickers)} leaders "
+          f"({len(missing)} retried)")
+    return got
+
+
+NASDAQ_EARNINGS = "https://api.nasdaq.com/api/calendar/earnings"
+NASDAQ_HEADERS = {"User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+                                "(KHTML, like Gecko) Chrome/131.0 Safari/537.36",
+                  "Accept": "application/json, text/plain, */*",
+                  "Origin": "https://www.nasdaq.com", "Referer": "https://www.nasdaq.com/"}
+
+
+def nasdaq_earnings(today, days=None, get=None):
+    """{TICKER: date} for every company Nasdaq's public earnings calendar lists
+    in the next `days` days (one request per weekday). The backup for when
+    Yahoo refuses. Failures are skipped."""
+    days = EARNINGS_DAYS if days is None else days
+    get = get or requests.get
+    out, asked, failed = {}, 0, 0
+    for k in range(days + 1):
+        d = today + timedelta(days=k)
+        if d.weekday() >= 5:
+            continue
+        asked += 1
+        try:
+            r = get(NASDAQ_EARNINGS, params={"date": d.isoformat()}, headers=NASDAQ_HEADERS, timeout=20)
+            data = r.json().get("data") if r.status_code == 200 else None
+            rows = data.get("rows") if isinstance(data, dict) else None
+        except Exception:                                 # noqa: BLE001
+            rows = None
+        if not isinstance(rows, list):
+            failed += 1
+            continue
+        for row in rows:
+            sym = str((row or {}).get("symbol") or "").strip().upper().replace("/", ".")
+            if sym and sym not in out:
+                out[sym] = d
+    print(f"Nasdaq earnings calendar: {len(out)} companies in the next {days} days "
+          f"({asked - failed} of {asked} days read)")
+    return out
+
+
+def merge_earnings(tickers, yahoo, nasdaq):
+    """Yahoo's date where it has one, otherwise Nasdaq's."""
+    out = {}
+    for t in set(tickers):
+        d = (yahoo or {}).get(t) or (nasdaq or {}).get(t.upper())
+        if d:
+            out[t] = d
+    return out
 
 
 def earnings_soon(earnings, today, days=None):
@@ -1070,7 +1146,9 @@ def main():
     moves = changes(sections, base)
     rrg = rotation.build_data(os.environ.get("SITE_URL"), now)
     new = {"top": new_on_list(base, "top", leaders), "near": new_on_list(base, "near", near)}
-    earnings = fetch_earnings([ticker(s["symbol"]) for s in [*leaders, *near]], now.date())
+    lead_tickers = [ticker(s["symbol"]) for s in [*leaders, *near]]
+    earnings = merge_earnings(lead_tickers, fetch_earnings(lead_tickers, now.date()),
+                              nasdaq_earnings(now.date()))
     soon = earnings_soon(earnings, now.date())
     print(f"Earnings dates for {len(earnings)} leaders; {len(soon)} within {EARNINGS_DAYS} days")
     OUTPUT.parent.mkdir(parents=True, exist_ok=True)

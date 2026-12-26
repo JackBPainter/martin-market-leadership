@@ -1,5 +1,8 @@
-"""Shared test setup. Tests never use the real internet, and always find the browser."""
+"""Shared test setup. Tests never use the real internet, never ask the real
+Yahoo or Nasdaq for earnings dates, and always find the browser."""
 import os
+import sys
+from pathlib import Path
 
 import pytest
 import yfinance as yf
@@ -16,6 +19,11 @@ CLOUD_BROWSER = "/opt/pw-browsers/chromium"
 if not os.environ.get("CHROMIUM_PATH") and os.path.exists(CLOUD_BROWSER):
     os.environ["CHROMIUM_PATH"] = CLOUD_BROWSER
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import build  # noqa: E402
+
+REAL_NASDAQ_EARNINGS = build.nasdaq_earnings
+
 
 class NoEarnings:
     def __init__(self, symbol):
@@ -25,3 +33,6 @@ class NoEarnings:
 @pytest.fixture(autouse=True)
 def fake_earnings(monkeypatch):
     monkeypatch.setattr(yf, "Ticker", NoEarnings)
+    monkeypatch.setattr(build, "nasdaq_earnings", lambda today, days=None, get=None: {})
+    monkeypatch.setattr(build, "reset_yahoo_session", lambda: None)
+    monkeypatch.setattr(build.time, "sleep", lambda s: None)
