@@ -239,7 +239,8 @@ def test_rotation_map_gets_its_own_picture(tmp_path):
     assert w2 == dp.WIDTH * 2 and 200 < h2 < 2000            # leaders picture unchanged
 
 
-def test_broken_rotation_map_is_skipped_not_fatal(tmp_path):
+def test_broken_rotation_map_is_skipped_not_fatal(tmp_path, monkeypatch):
+    monkeypatch.setattr(dp, "MAP_WAIT_MS", 300)   # it never draws, so do not wait 10 seconds
     exe = browser_path()
     path = fake_page(tmp_path / "site" / "index.html")
     html = path.read_text().replace("<footer>", '<rotation-map data-src="nope"></rotation-map><footer>')

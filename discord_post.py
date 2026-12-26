@@ -24,6 +24,7 @@ import requests
 
 PAGE = Path("site/index.html")
 SHOT_DIR = Path("discord-shots")
+MAP_WAIT_MS = 10_000   # how long to wait for the Sector Rotation Map to draw
 TOP_NAME = "market-leadership-top.png"
 LEADERS_NAME = "top-leaders.png"
 NEAR_NAME = "leaders-near-50sma.png"
@@ -91,7 +92,7 @@ def take_screenshots(page_path=PAGE, out_dir=SHOT_DIR, executable_path=None):
         if page.locator("rotation-map").count():
             card = page.locator("rotation-map .rrg")
             try:
-                card.locator(".rrg-s").first.wait_for(timeout=10_000)   # drawn, at the latest session
+                card.locator(".rrg-s").first.wait_for(timeout=MAP_WAIT_MS)   # drawn, at the latest session
                 saved.append(out_dir / ROTATION_NAME)
                 card.screenshot(path=str(saved[-1]))
             except Exception as e:                        # noqa: BLE001
